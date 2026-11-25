@@ -219,7 +219,7 @@ export function createTileMap({ tiles, townId, carPose, route, onOpenChange }: T
     const t = lookup.get(`${tx},${ty}`);
     if (!t) { tip.hidden = true; return; }
     const name = t.file.replace(/\.geojson$/, '');
-    tip.textContent = `${name} · ${t.buildings} buildings · ${t.roads} roads · ${stateOf(statuses, `${tx},${ty}`)}`;
+    tip.textContent = `${name} · ${t.buildings} buildings · ${t.roads} roads${t.surfaces ? ` · ${t.surfaces} surfaces` : ''} · ${stateOf(statuses, `${tx},${ty}`)}`;
     tip.hidden = false;
     const box = wrap.getBoundingClientRect();
     const left = Math.min(hover.clientX - box.left + 12, box.width - tip.offsetWidth - 4);

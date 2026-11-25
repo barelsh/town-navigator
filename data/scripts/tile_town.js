@@ -2,8 +2,11 @@
 // tiles anchored at the origin (0, 0), and writes one GeoJSON file per
 // non-empty tile plus an index, to data/tiles/<town>/.
 //
-// Buildings (any polygon) go whole to the tile of their centroid. Roads (any
-// line) are cut where they cross a grid line, so no piece leaves its tile.
+// Buildings (any polygon) go whole to the tile of their centroid. Roads and
+// waterways (any line) are cut where they cross a grid line, so no piece leaves
+// its tile. Surface areas (polygons with `@surface`) are clipped to every tile
+// they overlap, each piece keeping the feature's id and tags plus `part`.
+// Mapped trees stay as Points.
 // Tiles stay in the same meter space as the source, so each is a valid town.
 //
 // Each tile also gets a `junctions` list: drivable road nodes where 3+ branches
@@ -15,6 +18,8 @@
 const fs = require('fs');
 const path = require('path');
 const { DRIVABLE_HIGHWAYS, onewayOf, nodeDegrees } = require('./roadRules.js');
+const { clipPolygon, boundsOf } = require('./clip.js');
+const { isTreePoint } = require('./surfaceRules.js');
 
 const DATA_DIR = path.join(__dirname, '..');
 const TILES_DIR = path.join(DATA_DIR, 'tiles');
@@ -173,6 +178,9 @@ function classify(feature) {
   const tags = feature.properties ?? {};
   if (tags.building) return 'buildings';
   if (tags.highway) return 'roads';
+  if (tags['@surface'] === 'water' || tags['@surface'] === 'pool' || tags.waterway) return 'water';
+  if (tags['@surface']) return 'surfaces';
+  if (tags.natural === 'tree' || tags.natural === 'tree_row') return 'trees';
   return 'other';
 }
 
@@ -208,11 +216,38 @@ function assign(source, size) {
     if (!tiles.has(id)) tiles.set(id, { ...key, features: [] });
     tiles.get(id).features.push(feature);
   };
-  const stats = { roads: 0, pieces: 0, multiPart: 0 };
+  const stats = { roads: 0, pieces: 0, multiPart: 0, surfaces: 0, surfacePieces: 0 };
 
   for (const { osm, ...feature } of source.features) { // osm: backend only
     const geometry = feature.geometry;
-    if (!geometry || isNodePoint(feature)) continue;
+    if (!geometry || (isNodePoint(feature) && !isTreePoint(feature))) continue;
+    if (feature.properties?.['@surface'] && (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon')) {
+      const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+      const perTile = new Map(); // "tx,ty" -> polygons
+      for (const polygon of polygons) {
+        const [minX, minY, maxX, maxY] = boundsOf(polygon[0]);
+        for (let tx = Math.floor(minX / size); tx * size < maxX; tx++) {
+          for (let ty = Math.floor(minY / size); ty * size < maxY; ty++) {
+            const piece = clipPolygon(polygon, [tx * size, ty * size, (tx + 1) * size, (ty + 1) * size]);
+            if (!piece) continue;
+            const id = `${tx},${ty}`;
+            if (!perTile.has(id)) perTile.set(id, []);
+            perTile.get(id).push(piece);
+          }
+        }
+      }
+      let part = 0;
+      for (const [id, pieces] of perTile) {
+        const [tx, ty] = id.split(',').map(Number);
+        const pieceGeometry = pieces.length === 1 ? { type: 'Polygon', coordinates: pieces[0] } : { type: 'MultiPolygon', coordinates: pieces };
+        put({ tx, ty }, perTile.size === 1
+          ? { ...feature, geometry: pieceGeometry }
+          : { ...feature, properties: { ...feature.properties, part: part++ }, geometry: pieceGeometry });
+      }
+      stats.surfaces++;
+      stats.surfacePieces += perTile.size;
+      continue;
+    }
     if (geometry.type === 'LineString') {
       stats.roads++;
       const pieces = splitLine(geometry.coordinates, size);
@@ -275,7 +310,7 @@ function main() {
       junctions: tile.junctions ?? [],
     })}\n`;
     fs.writeFileSync(path.join(outDir, `${name}.geojson`), body);
-    const count = { buildings: 0, roads: 0, other: 0 };
+    const count = { buildings: 0, roads: 0, other: 0, surfaces: 0, water: 0, trees: 0 };
     for (const feature of tile.features) count[classify(feature)]++;
     index.push({
       tx: tile.tx,
@@ -316,6 +351,7 @@ function main() {
   console.log(`Buildings: ${total('buildings')} in ${index.length} tiles, max ${max('buildings').buildings} per tile (${label(max('buildings'))})`);
   console.log(`Road pieces: ${stats.pieces} from ${stats.roads} roads, max ${max('roads').roads} per tile (${label(max('roads'))})`);
   const kinds = countKinds(junctions);
+  console.log(`Surfaces: ${stats.surfaces} areas in ${stats.surfacePieces} tile pieces · water ${total('water')} · trees ${total('trees')} · other ${total('other')}`);
   console.log(`Junctions: ${kinds.junctions} (dead ends: ${kinds.deadEnds}) by ${hasNodeIds ? 'node id' : 'coordinates'}`);
   if (hasNodeIds) {
     const byCoords = countKinds(buildJunctions(source, { useIds: false }));

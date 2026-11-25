@@ -1,7 +1,7 @@
 // Types shared by the client and server. Import with `import type` only:
 // this package has no runtime code.
 
-import type { Feature, FeatureCollection, Geometry, LineString, Polygon } from 'geojson';
+import type { Feature, FeatureCollection, Geometry, LineString, MultiPolygon, Point, Polygon } from 'geojson';
 
 /** OpenStreetMap tags of a feature, such as `highway`, `building` or `name`. */
 export type TownProperties = Record<string, string | undefined>;
@@ -12,6 +12,15 @@ export type RoadFeature = Feature<LineString, TownProperties> & {
   /** OSM node ids, 1:1 with the coordinates. Backend town file only: tiles strip it. */
   osm?: { nodes: number[] };
 };
+
+/** What an area is, stamped as `@surface` by the normalizer (TN-41). */
+export type SurfaceKind = 'grass' | 'pitch' | 'meadow' | 'scrub' | 'forest' | 'orchard' | 'farmland' | 'cemetery'
+  | 'playground' | 'track' | 'parking' | 'paved' | 'construction' | 'quarry' | 'water' | 'pool';
+
+/** A ground area; pieces cut at tile borders carry `part`. */
+export type SurfaceFeature = Feature<Polygon | MultiPolygon, TownProperties & { '@surface': SurfaceKind }>;
+export type WaterwayFeature = Feature<LineString, TownProperties & { waterway: string }>;
+export type TreeFeature = Feature<Point | LineString, TownProperties & { natural: 'tree' | 'tree_row' }>;
 
 export type TownBounds = [minX: number, minY: number, maxX: number, maxY: number];
 
@@ -68,6 +77,10 @@ export interface TileEntry {
   other: number;
   /** Missing in indexes written before TN-33. */
   junctions?: number;
+  /** Missing in indexes written before TN-41. */
+  surfaces?: number;
+  water?: number;
+  trees?: number;
   bytes: number;
 }
 

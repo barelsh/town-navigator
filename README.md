@@ -40,7 +40,7 @@ data/         input files and scripts
 - `npm run dev` - run server and client with auto-reload, open http://localhost:5173
 - `npm run build` then `npm start` - run the built app, open http://localhost:3000
 - `npm run typecheck` - check types in all packages
-- `npm test` - run the unit tests (`client/src/**/*.test.ts` and `server/src/**/*.test.ts`, e.g. the road graph and routing) with Node's built-in test runner
+- `npm test` - run the unit tests (`client/src/**/*.test.ts`, `server/src/**/*.test.ts` and `data/scripts/*.test.js`, e.g. the road graph, routing and clipping) with Node's built-in test runner
 
 ### controls
 - `W` / `↑` accelerate, `S` / `↓` brake and reverse, `A` `D` / `←` `→` steer
@@ -123,12 +123,21 @@ pipeline: `raw_<town>.osm.json` (or `.geojson`) -> `npm run normalize` -> `town_
 export (manual): in https://overpass-turbo.eu/ run
 
 ```
-[out:json][timeout:180];
+[out:json][timeout:240];
 {{geocodeArea:Rosh HaAyin}}->.a;
 ( way["highway"](area.a); way["building"](area.a); )->.f;
 .f out body;
 node(w.f); out body qt;                       // every node of those ways, with its tags
 rel(bw.f)["type"="restriction"]; out body;    // turn restrictions
+(
+  nwr["landuse"~"^(grass|meadow|farmland|forest|orchard|cemetery|construction|quarry|industrial|commercial|retail)$"](area.a);
+  nwr["leisure"~"^(park|garden|dog_park|pitch|track|playground|sports_centre|swimming_pool)$"](area.a);
+  nwr["natural"~"^(wood|scrub|water|tree|tree_row)$"](area.a);
+  nwr["water"](area.a);
+  nwr["amenity"="parking"](area.a);
+  way["waterway"~"^(river|stream|canal|drain|ditch)$"](area.a);
+)->.s;
+(.s; >;); out body qt;                         // the areas, their member ways and every node
 ```
 
 then Export -> Data -> raw OSM data, and save it as `data/raw_<town>.osm.json`. Use `out body` for the nodes, not `skel`, or the node tags are lost.
@@ -139,8 +148,15 @@ what the normalized town file keeps from an OSM export (backend only, served by 
 - tagged nodes (traffic signals, stop signs, turning circles...) are Point features with id `node/<id>`
 - the collection has `osm.restrictions`: the `type=restriction` relations as `{ id, tags, members: [{ type, ref, role }] }`
 
-tiles (generated, git-ignored):
-- tiles/<town>/<town>_<tx>_<ty>.geojson - one file per non-empty tile, a FeatureCollection in the same meter space as the town file, with the town's `origin` and `bbox` plus `tile: { tx, ty, size, bounds }`, so a tile is a valid town. Tiles leave out `osm` and the tagged-node Points, and add `junctions`: every drivable road node in the tile where 3 or more branches meet (`kind: 'junction'`) or a road ends (`kind: 'dead_end'`), as `{ id, x, y, kind, control?, branches }`. `id` is the OSM node id, or `null` for towns without node ids, which are matched by coordinates. `control` is the node's `traffic_signals`, `stop`, `give_way`, `mini_roundabout` or `turning_circle` tag. Each branch is one direction a road leaves the node in: a unit vector `dx`, `dy` toward the next vertex, the road's `highway`, `lanes` and `name`, and `flow`: `both` for two-way roads, `out` when one-way traffic leaves along it, `in` when it may only arrive.
-- tiles/<town>/<town>_index.json - `town`, `source`, `units`, `origin`, `bbox`, `tileSize`, `grid` (`minTx`, `maxTx`, `minTy`, `maxTy`) and `tiles`: one entry per tile with `tx`, `ty`, `file`, `buildings`, `roads`, `other` and `junctions` counts and `bytes`.
+what it keeps of the surface data (TN-41; nothing is drawn from it until TN-42 to TN-44):
+- every area that has a surface kind gets `properties['@surface']`: `grass`, `pitch`, `meadow`, `scrub`, `forest`, `orchard`, `farmland`, `cemetery`, `playground`, `track`, `parking`, `paved`, `construction`, `quarry`, `water` or `pool`. When an area carries several tags the most specific wins (a pitch inside a park is a pitch); the rules are in `data/scripts/surfaceRules.js`
+- waterway lines (`river`, `stream`, `canal`, `drain`, `ditch`), `natural=tree_row` lines and `natural=tree` points are kept as they are
+- dropped: `landuse=residential` (the default ground), `landuse=military`, `leisure=nature_reserve`, cliffs, peaks, hedges, parking points and other point features. Elements the export lists twice are merged
+- only roads, buildings and their nodes set the town's origin and `bbox`, so a big military area can't move the town center. When the output file already exists its origin is reused, so favorites and start points stay where they were
+- areas and waterways are clipped to the ground, the `bbox` plus 300 m on each side. Rings with fewer than 4 positions (a multipolygon cut off by the export area) are skipped and counted in the output
 
-The grid is anchored at the origin (0, 0): `tx = floor(x / size)`, `ty = floor(y / size)`, y north, so tile (0, 0) covers x 0 to 500 and y 0 to 500. The default size is 500 m: a 3 x 3 window of tiles around the car reaches 500 m past it, beyond the 450 m fog. A building goes whole to the tile of its centroid. A road is cut where it crosses a tile border; each piece keeps the road's properties and id and gets `properties.part` (0, 1, 2...). Re-running deletes and rewrites `tiles/<town>/`.
+tiles (generated, git-ignored):
+- tiles/<town>/<town>_<tx>_<ty>.geojson - one file per non-empty tile, a FeatureCollection in the same meter space as the town file, with the town's `origin` and `bbox` plus `tile: { tx, ty, size, bounds }`, so a tile is a valid town. Tiles leave out `osm` and the tagged-node Points (mapped `natural=tree` points stay), and add `junctions`: every drivable road node in the tile where 3 or more branches meet (`kind: 'junction'`) or a road ends (`kind: 'dead_end'`), as `{ id, x, y, kind, control?, branches }`. `id` is the OSM node id, or `null` for towns without node ids, which are matched by coordinates. `control` is the node's `traffic_signals`, `stop`, `give_way`, `mini_roundabout` or `turning_circle` tag. Each branch is one direction a road leaves the node in: a unit vector `dx`, `dy` toward the next vertex, the road's `highway`, `lanes` and `name`, and `flow`: `both` for two-way roads, `out` when one-way traffic leaves along it, `in` when it may only arrive.
+- tiles/<town>/<town>_index.json - `town`, `source`, `units`, `origin`, `bbox`, `tileSize`, `grid` (`minTx`, `maxTx`, `minTy`, `maxTy`) and `tiles`: one entry per tile with `tx`, `ty`, `file`, `buildings`, `roads`, `other`, `junctions`, `surfaces`, `water` and `trees` counts and `bytes`.
+
+The grid is anchored at the origin (0, 0): `tx = floor(x / size)`, `ty = floor(y / size)`, y north, so tile (0, 0) covers x 0 to 500 and y 0 to 500. The default size is 500 m: a 3 x 3 window of tiles around the car reaches 500 m past it, beyond the 450 m fog. A building goes whole to the tile of its centroid. A road or waterway is cut where it crosses a tile border; each piece keeps the road's properties and id and gets `properties.part` (0, 1, 2...). A surface area (`@surface`) is clipped to every tile it overlaps, holes included, and each piece keeps the feature's id and tags and gets `part` too (a feature that lies in one tile stays whole, with no `part`). Pieces under 1 m² are dropped. The `surfaces` count has the land areas, `water` the water and pool areas and waterway lines, and `trees` the mapped trees and tree rows. Re-running deletes and rewrites `tiles/<town>/`.
