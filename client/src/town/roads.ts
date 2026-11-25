@@ -66,7 +66,7 @@ interface SurfaceBucket {
   positions: number[];
 }
 
-function addQuad(out: number[], ax: number, az: number, bx: number, bz: number, halfWidth: number): void {
+export function addQuad(out: number[], ax: number, az: number, bx: number, bz: number, halfWidth: number): void {
   const length = Math.hypot(bx - ax, bz - az);
   const sx = (bz - az) / length * halfWidth;
   const sz = -(bx - ax) / length * halfWidth;
@@ -76,7 +76,7 @@ function addQuad(out: number[], ax: number, az: number, bx: number, bz: number, 
   );
 }
 
-function addDisc(out: number[], x: number, z: number, radius: number): void {
+export function addDisc(out: number[], x: number, z: number, radius: number): void {
   const point = (i: number) => {
     const angle = (i / JOINT_SEGMENTS) * Math.PI * 2;
     return [x + Math.cos(angle) * radius, 0, z + Math.sin(angle) * radius];
@@ -96,7 +96,7 @@ function addDashes(out: number[], ax: number, az: number, bx: number, bz: number
   }
 }
 
-function flatMesh(positions: number[], material: THREE.Material): THREE.Mesh {
+export function flatMesh(positions: number[], material: THREE.Material): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.computeVertexNormals();

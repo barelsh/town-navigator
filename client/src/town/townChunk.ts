@@ -9,6 +9,7 @@ import { addRoads, createRoadKit, type RoadKit, type StreetSegment } from './roa
 import { createSchoolFacadeKit, type SchoolFacadeKit } from './schoolFacade.ts';
 import { createLabelKit, type LabelKit } from './streetLabels.ts';
 import { addSurfaces, createSurfaceKit, type SurfaceKit } from './surfaces.ts';
+import { addWater, createWaterKit, type WaterKit } from './water.ts';
 
 /** Textures and materials that every chunk reuses. Built once. */
 export interface TownKit {
@@ -19,6 +20,7 @@ export interface TownKit {
   roads: RoadKit;   // surface material per color, center line material
   labels: LabelKit; // renderer and a measuring context; each chunk draws its own label atlas
   surfaces: SurfaceKit; // detail materials for the ground surfaces
+  water: WaterKit;      // water, bank and shore materials and the shared shimmer clock
 }
 
 /** Detailed draws the surfaces (and later water and trees); Plain leaves only the earth. */
@@ -49,6 +51,7 @@ export function createTownKit(renderer: THREE.WebGLRenderer): TownKit {
     roads: createRoadKit(),
     labels: createLabelKit(renderer),
     surfaces: createSurfaceKit(renderer.capabilities.getMaxAnisotropy()),
+    water: createWaterKit(renderer.capabilities.getMaxAnisotropy()),
   };
 }
 
@@ -58,9 +61,10 @@ export function buildChunk(
   const group = new THREE.Group();
   const buildings = addBuildings(group, features, kit, appearance);
   const roads = addRoads(group, features, kit);
-  const groundDetail = new THREE.Group(); // the surfaces; TN-43 adds water here, TN-44 trees
+  const groundDetail = new THREE.Group(); // the surfaces and water; TN-44 adds trees here
   group.add(groundDetail);
   const surfaces = addSurfaces(groundDetail, features, kit.surfaces);
+  const water = addWater(groundDetail, features, kit.water);
   groundDetail.visible = ground === 'detailed';
   let disposed = false;
   return {
@@ -81,6 +85,7 @@ export function buildChunk(
       buildings.dispose();
       roads.dispose();
       surfaces.dispose();
+      water.dispose();
     },
   };
 }

@@ -429,7 +429,10 @@ async function main(): Promise<void> {
     }
 
     const clock = new THREE.Clock();
-    renderer.setAnimationLoop(() => tick(Math.min(clock.getDelta(), MAX_FRAME_TIME)));
+    renderer.setAnimationLoop(() => {
+      tick(Math.min(clock.getDelta(), MAX_FRAME_TIME));
+      kit.water.tick(clock.elapsedTime); // the shimmer; no per-tile cost
+    });
 
     status.remove();
   } catch (error) {

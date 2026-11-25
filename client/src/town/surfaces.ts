@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { MultiPolygon, Polygon } from 'geojson';
 import type { SurfaceKind, TownFeature } from '@town-navigator/shared';
 import { addGroundPatches, DETAIL_GRAY, GROUND_TILE, surfaceDetailTexture } from '../scene/groundTextures.ts';
 import { ringPoints } from './geometry.ts';
@@ -34,6 +35,28 @@ export function createSurfaceKit(anisotropy: number): SurfaceKit {
   return { material: family => materials[family] };
 }
 
+/**
+ * Triangulates a polygon's rings (holes included) and calls emit(x, north) for each triangle
+ * vertex, three per triangle, wound to face up in world space (z = -north).
+ */
+export function eachTriangleVertex(geometry: Polygon | MultiPolygon, emit: (x: number, north: number) => void): void {
+  const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+  for (const [outer, ...holes] of polygons) {
+    const contour = ringPoints(outer), holePoints = holes.map(ringPoints);
+    const points = [contour, ...holePoints].flat(); // read before triangulating, which trims repeated end points
+    for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, holePoints)) {
+      // World z is -north, which mirrors the winding. Keep every triangle facing up.
+      const mirrored = (points[b].y - points[a].y) * (points[c].x - points[a].x) - (points[b].x - points[a].x) * (points[c].y - points[a].y);
+      for (const i of mirrored < 0 ? [a, b, c] : [a, c, b]) emit(points[i].x, points[i].y);
+    }
+  }
+}
+
+/** Appends a polygon's triangles as flat world positions (y = 0, z = -north) to out. */
+export function pushPolygons(geometry: Polygon | MultiPolygon, out: number[]): void {
+  eachTriangleVertex(geometry, (x, north) => out.push(x, 0, -north));
+}
+
 interface Bucket { rank: number; family: Family; position: number[]; normal: number[]; color: number[]; uv: number[] }
 
 /**
@@ -51,27 +74,15 @@ export function addSurfaces(parent: THREE.Object3D, features: TownFeature[], kit
     const polygons = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
     if (!polygons.length) continue;
     const key = `${style.rank}:${style.family}`;
-    let bucket = buckets.get(key);
-    if (!bucket) {
-      bucket = { rank: style.rank, family: style.family, position: [], normal: [], color: [], uv: [] };
-      buckets.set(key, bucket);
-    }
+    const bucket = buckets.get(key) ?? { rank: style.rank, family: style.family, position: [], normal: [], color: [], uv: [] };
+    buckets.set(key, bucket);
     color.setHex(style.color).multiplyScalar(1 / DETAIL_AVERAGE);
-    for (const [outer, ...holes] of polygons) {
-      const contour = ringPoints(outer), holePoints = holes.map(ringPoints);
-      const points = [contour, ...holePoints].flat(); // read before triangulating, which trims repeated end points
-      for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, holePoints)) {
-        // World z is -north, which mirrors the winding. Keep every triangle facing up.
-        const mirrored = (points[b].y - points[a].y) * (points[c].x - points[a].x) - (points[b].x - points[a].x) * (points[c].y - points[a].y);
-        for (const i of mirrored < 0 ? [a, b, c] : [a, c, b]) {
-          const { x, y: north } = points[i];
-          bucket.position.push(x, SURFACE_Y, -north);
-          bucket.normal.push(0, 1, 0);
-          bucket.color.push(color.r, color.g, color.b);
-          bucket.uv.push(x / GROUND_TILE, north / GROUND_TILE);
-        }
-      }
-    }
+    eachTriangleVertex({ type: 'MultiPolygon', coordinates: polygons }, (x, north) => {
+      bucket.position.push(x, SURFACE_Y, -north);
+      bucket.normal.push(0, 1, 0);
+      bucket.color.push(color.r, color.g, color.b);
+      bucket.uv.push(x / GROUND_TILE, north / GROUND_TILE);
+    });
   }
 
   const meshes: THREE.Mesh[] = [];
