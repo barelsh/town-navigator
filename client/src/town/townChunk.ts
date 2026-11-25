@@ -9,6 +9,8 @@ import { addRoads, createRoadKit, type RoadKit, type StreetSegment } from './roa
 import { createSchoolFacadeKit, type SchoolFacadeKit } from './schoolFacade.ts';
 import { createLabelKit, type LabelKit } from './streetLabels.ts';
 import { addSurfaces, createSurfaceKit, type SurfaceKit } from './surfaces.ts';
+import { createTreeKit, type TreeKit } from './treeModels.ts';
+import { addTrees, plantTrees } from './trees.ts';
 import { addWater, createWaterKit, type WaterKit } from './water.ts';
 
 /** Textures and materials that every chunk reuses. Built once. */
@@ -21,9 +23,10 @@ export interface TownKit {
   labels: LabelKit; // renderer and a measuring context; each chunk draws its own label atlas
   surfaces: SurfaceKit; // detail materials for the ground surfaces
   water: WaterKit;      // water, bank and shore materials and the shared shimmer clock
+  trees: TreeKit;       // the six tree geometries and their material
 }
 
-/** Detailed draws the surfaces (and later water and trees); Plain leaves only the earth. */
+/** Detailed draws the surfaces, water and trees; Plain leaves only the earth. */
 export type GroundDetail = 'detailed' | 'plain';
 
 /** A set of features built into one group, with the data the game reads from it. Can be disposed. */
@@ -52,6 +55,7 @@ export function createTownKit(renderer: THREE.WebGLRenderer): TownKit {
     labels: createLabelKit(renderer),
     surfaces: createSurfaceKit(renderer.capabilities.getMaxAnisotropy()),
     water: createWaterKit(renderer.capabilities.getMaxAnisotropy()),
+    trees: createTreeKit(),
   };
 }
 
@@ -61,10 +65,11 @@ export function buildChunk(
   const group = new THREE.Group();
   const buildings = addBuildings(group, features, kit, appearance);
   const roads = addRoads(group, features, kit);
-  const groundDetail = new THREE.Group(); // the surfaces and water; TN-44 adds trees here
+  const groundDetail = new THREE.Group(); // the surfaces, water and trees
   group.add(groundDetail);
   const surfaces = addSurfaces(groundDetail, features, kit.surfaces);
   const water = addWater(groundDetail, features, kit.water);
+  const trees = addTrees(groundDetail, plantTrees(features, roads.segments, buildings.obstacles), kit.trees);
   groundDetail.visible = ground === 'detailed';
   let disposed = false;
   return {
@@ -86,6 +91,7 @@ export function buildChunk(
       roads.dispose();
       surfaces.dispose();
       water.dispose();
+      trees.dispose();
     },
   };
 }
