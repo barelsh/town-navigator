@@ -1,5 +1,6 @@
 import { MAX_FAVORITES, SETTINGS_STORAGE_KEY } from '../config.ts';
 import type { Appearance } from '../town/buildings.ts';
+import type { GroundDetail } from '../town/townChunk.ts';
 import { DEFAULT_VEHICLE, vehicleById } from '../car/vehicles.ts';
 
 /** A point on the map in meters from the town's center: x east, y north. */
@@ -28,6 +29,7 @@ export interface Settings {
   speedLimitKmh?: number;
   vehicle?: string;
   appearance?: Appearance;
+  ground?: GroundDetail;
   monitoring?: boolean;
   roadLock?: boolean;
   towns: Record<string, TownSettings | undefined>;
@@ -63,6 +65,11 @@ export function vehicleOf(settings: Settings): string {
 /** The saved building view; unknown or missing values give Realistic. */
 export function appearanceOf(settings: Settings): Appearance {
   return settings.appearance === 'plain' ? 'plain' : 'realistic';
+}
+
+/** The saved ground; unknown or missing values give Detailed. */
+export function groundOf(settings: Settings): GroundDetail {
+  return settings.ground === 'plain' ? 'plain' : 'detailed';
 }
 
 /** Whether the performance panel is saved as on; missing means off. */

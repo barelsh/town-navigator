@@ -6,7 +6,7 @@ import type { Appearance } from './buildings.ts';
 import type { Obstacle } from './collision.ts';
 import { createRoadGraph, type RoadGraph, type WorldJunction } from './roadGraph.ts';
 import type { StreetSegment } from './roads.ts';
-import { buildChunk, type TownChunk, type TownKit } from './townChunk.ts';
+import { buildChunk, type GroundDetail, type TownChunk, type TownKit } from './townChunk.ts';
 
 export type TileStatus = 'loading' | 'loaded' | 'failed';
 
@@ -28,6 +28,7 @@ export interface TownTiles {
   /** Road graph over the 3 x 3 around the car's tile. Built on first use, cached until the tiles change. */
   roadGraphNear(): RoadGraph;
   setAppearance(appearance: Appearance): void;
+  setGround(ground: GroundDetail): void;
   updateLabels(heading: number): void;
   /** Status of every tile that isn't idle, for the tile map. Keys are `${tx},${ty}`. */
   statuses(): ReadonlyMap<string, TileStatus>;
@@ -43,8 +44,10 @@ const ring = (a: TileKey, b: TileKey) => Math.max(Math.abs(a.tx - b.tx), Math.ab
 // ---------------------------------------------------------------------------------------------
 // Whole town: one chunk, as before tiles existed.
 
-export function createWholeTown(scene: THREE.Scene, kit: TownKit, town: Town, appearance: Appearance): TownTiles {
-  const chunk = buildChunk(kit, town.features, appearance);
+export function createWholeTown(
+  scene: THREE.Scene, kit: TownKit, town: Town, appearance: Appearance, ground: GroundDetail,
+): TownTiles {
+  const chunk = buildChunk(kit, town.features, appearance, ground);
   scene.add(chunk.group);
   const [minX, minY, maxX, maxY] = town.bbox;
   const index: TileIndex = {
@@ -66,6 +69,7 @@ export function createWholeTown(scene: THREE.Scene, kit: TownKit, town: Town, ap
     segmentsNear: () => chunk.segments,
     roadGraphNear: () => (graph ??= createRoadGraph(chunk.segments, [])), // no junctions: no zones
     setAppearance: a => chunk.setAppearance(a),
+    setGround: g => chunk.setGround(g),
     updateLabels: h => chunk.updateLabels(h),
     statuses: () => new Map([['0,0', 'loaded']]),
     carTile: () => ({ tx: 0, ty: 0 }),
@@ -96,7 +100,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export function createTileManager(
-  townId: string, scene: THREE.Scene, kit: TownKit, initialAppearance: Appearance, index: TileIndex,
+  townId: string, scene: THREE.Scene, kit: TownKit, initialAppearance: Appearance, initialGround: GroundDetail, index: TileIndex,
 ): TownTiles {
   const size = index.tileSize;
   const lookup = new Map(index.tiles.map(t => [keyOf(t), t]));
@@ -105,6 +109,7 @@ export function createTileManager(
   let queue: TileEntry[] = [];
   let inFlight = 0;
   let appearance = initialAppearance;
+  let ground = initialGround;
   let pinned = new Set<string>();           // tiles an ensureLoaded asked for, kept until the car moves on
   let car: TileKey | null = null;
   let carPosition: XZ = { x: 0, z: 0 };
@@ -120,6 +125,10 @@ export function createTileManager(
     setAppearance(next) {
       appearance = next;
       for (const entry of entries.values()) entry.chunk?.setAppearance(next);
+    },
+    setGround(next) {
+      ground = next;
+      for (const entry of entries.values()) entry.chunk?.setGround(next);
     },
     updateLabels(heading) {
       for (const entry of entries.values()) entry.chunk?.updateLabels(heading);
@@ -196,7 +205,7 @@ export function createTileManager(
     const at = ready.indexOf(entry);
     if (at >= 0) ready.splice(at, 1);
     if (entries.get(entry.key) !== entry || !entry.tile) return;
-    const chunk = buildChunk(kit, entry.tile.features, appearance, entry.tile.junctions);
+    const chunk = buildChunk(kit, entry.tile.features, appearance, ground, entry.tile.junctions);
     entry.tile = undefined;
     entry.chunk = chunk;
     entry.status = 'loaded';

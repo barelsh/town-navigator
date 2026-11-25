@@ -9,7 +9,7 @@ import { createHouseGeometry, houseColors, houseFloors } from './houseModel.ts';
 import type { SchoolFacadeKit } from './schoolFacade.ts';
 import { buildingGroup, buildingHeight, buildingIcon, GROUP_COLORS, ROOF_SHADE, UNKNOWN_SHADES } from './buildingStyles.ts';
 import type { Obstacle } from './collision.ts';
-import type { Point2 } from './geometry.ts';
+import { ringPoints, type Point2 } from './geometry.ts';
 
 const ICON_SIZE = 10;       // meters
 const ICON_CLEARANCE = 2;   // meters above the roof
@@ -59,9 +59,6 @@ function addBuildingIcon(parent: THREE.Object3D, icon: string, x: number, z: num
   parent.add(sprite);
   return sprite;
 }
-
-// GeoJSON rings repeat their first point at the end; shapes don't need it.
-const ringPoints = (ring: Position[]) => ring.slice(0, -1).map(([x, y]) => new THREE.Vector2(x, y));
 
 const isBuilding = (feature: TownFeature): feature is BuildingFeature =>
   Boolean(feature.properties.building) && feature.geometry.type === 'Polygon';

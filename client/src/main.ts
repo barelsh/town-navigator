@@ -30,7 +30,7 @@ import { addGround, createStage } from './scene/stage.ts';
 import { buildingInfo } from './town/buildingInfo.ts';
 import { createBuildingPicker } from './town/buildingPicker.ts';
 import { currentStreet, hitsVehicle, outsideDepth, vehicleOverlap } from './town/collision.ts';
-import { favoritesOf, fromWorld, loadSettings, saveFavorites, saveSettings, speedLimitOf, appearanceOf, monitoringEnabled, roadLockOf, toWorld, townSettings, vehicleOf } from './settings/settingsStore.ts';
+import { favoritesOf, fromWorld, loadSettings, saveFavorites, saveSettings, speedLimitOf, appearanceOf, groundOf, monitoringEnabled, roadLockOf, toWorld, townSettings, vehicleOf } from './settings/settingsStore.ts';
 import { findStart } from './town/roads.ts';
 import { createTileManager, createWholeTown, type TownTiles } from './town/tileManager.ts';
 import { createTownKit } from './town/townChunk.ts';
@@ -55,13 +55,14 @@ async function main(): Promise<void> {
     };
     setMonitoring(monitoringEnabled(settings));
     let appearance = appearanceOf(settings);
+    let ground = groundOf(settings);
     let speedLimitKmh = speedLimitOf(settings);
     const kit = createTownKit(renderer);
     const streaming = TOWN_LOAD_MODE === 'tiles';
     status.textContent = streaming ? 'Loading tiles…' : 'Loading town…';
     const tiles: TownTiles = streaming
-      ? createTileManager(DEFAULT_TOWN, scene, kit, appearance, await fetchTileIndex(DEFAULT_TOWN))
-      : createWholeTown(scene, kit, await fetchTown(DEFAULT_TOWN), appearance);
+      ? createTileManager(DEFAULT_TOWN, scene, kit, appearance, ground, await fetchTileIndex(DEFAULT_TOWN))
+      : createWholeTown(scene, kit, await fetchTown(DEFAULT_TOWN), appearance, ground);
     addGround(scene, renderer, tiles.index.bbox);
 
     const carModel = createCarModel(vehicleOf(settings));
@@ -163,6 +164,7 @@ async function main(): Promise<void> {
           speedLimitKmh: speedLimitOf(stored),
           vehicle: vehicleOf(stored),
           appearance: appearanceOf(stored),
+          ground: groundOf(stored),
           monitoring: perf.visible, // the panel itself is the truth, also when storage is blocked
           roadLock: roadLock.active,
         };
@@ -175,8 +177,8 @@ async function main(): Promise<void> {
       },
       bounds: tiles.index.bbox,
       onOpenChange: open => onDialogOpenChange(open),
-      onSave: ({ startPoint, speedLimitKmh: newLimitKmh, vehicle, appearance: newAppearance, monitoring, roadLock: wantsRoadLock }) => {
-        debugLog?.event('settingsSaved', { startPoint, speedLimitKmh: newLimitKmh, vehicle, appearance: newAppearance, monitoring, roadLock: wantsRoadLock });
+      onSave: ({ startPoint, speedLimitKmh: newLimitKmh, vehicle, appearance: newAppearance, ground: newGround, monitoring, roadLock: wantsRoadLock }) => {
+        debugLog?.event('settingsSaved', { startPoint, speedLimitKmh: newLimitKmh, vehicle, appearance: newAppearance, ground: newGround, monitoring, roadLock: wantsRoadLock });
         const latest = loadSettings();
         const previous = townSettings(latest, DEFAULT_TOWN).startPoint;
         latest.towns[DEFAULT_TOWN] = { ...latest.towns[DEFAULT_TOWN], startPoint };
@@ -184,11 +186,14 @@ async function main(): Promise<void> {
         speedLimitKmh = newLimitKmh;
         latest.vehicle = vehicle;
         latest.appearance = newAppearance;
+        latest.ground = newGround;
         latest.monitoring = monitoring;
         setMonitoring(monitoring);
         latest.roadLock = setRoadLock(wantsRoadLock); // stays off, and is saved off, without a road nearby
         appearance = newAppearance;
         tiles.setAppearance(newAppearance);
+        ground = newGround;
+        tiles.setGround(newGround);
         car.setSpeedLimit(newLimitKmh);
         // Only a new starting point moves the car; a new limit alone must not interrupt driving.
         if (startPoint.x !== previous.x || startPoint.y !== previous.y) {

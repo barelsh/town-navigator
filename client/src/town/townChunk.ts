@@ -8,6 +8,7 @@ import { toWorldJunctions, type WorldJunction } from './roadGraph.ts';
 import { addRoads, createRoadKit, type RoadKit, type StreetSegment } from './roads.ts';
 import { createSchoolFacadeKit, type SchoolFacadeKit } from './schoolFacade.ts';
 import { createLabelKit, type LabelKit } from './streetLabels.ts';
+import { addSurfaces, createSurfaceKit, type SurfaceKit } from './surfaces.ts';
 
 /** Textures and materials that every chunk reuses. Built once. */
 export interface TownKit {
@@ -17,7 +18,11 @@ export interface TownKit {
   buildings: BuildingMaterialKit; // vertex-colored materials shared by all merged buildings
   roads: RoadKit;   // surface material per color, center line material
   labels: LabelKit; // renderer and a measuring context; each chunk draws its own label atlas
+  surfaces: SurfaceKit; // detail materials for the ground surfaces
 }
+
+/** Detailed draws the surfaces (and later water and trees); Plain leaves only the earth. */
+export type GroundDetail = 'detailed' | 'plain';
 
 /** A set of features built into one group, with the data the game reads from it. Can be disposed. */
 export interface TownChunk {
@@ -29,6 +34,7 @@ export interface TownChunk {
   occluders: THREE.Mesh[]; // building meshes, for camera collision
   tallestBuilding: number;
   setAppearance(appearance: Appearance): void;
+  setGround(ground: GroundDetail): void;
   updateLabels(heading: number): void;
   /** Removes the group from its parent and frees the chunk's geometries. Safe to call twice. */
   dispose(): void;
@@ -42,15 +48,20 @@ export function createTownKit(renderer: THREE.WebGLRenderer): TownKit {
     buildings: createBuildingMaterialKit(),
     roads: createRoadKit(),
     labels: createLabelKit(renderer),
+    surfaces: createSurfaceKit(renderer.capabilities.getMaxAnisotropy()),
   };
 }
 
 export function buildChunk(
-  kit: TownKit, features: TownFeature[], appearance: Appearance, junctions: Junction[] = [],
+  kit: TownKit, features: TownFeature[], appearance: Appearance, ground: GroundDetail, junctions: Junction[] = [],
 ): TownChunk {
   const group = new THREE.Group();
   const buildings = addBuildings(group, features, kit, appearance);
   const roads = addRoads(group, features, kit);
+  const groundDetail = new THREE.Group(); // the surfaces; TN-43 adds water here, TN-44 trees
+  group.add(groundDetail);
+  const surfaces = addSurfaces(groundDetail, features, kit.surfaces);
+  groundDetail.visible = ground === 'detailed';
   let disposed = false;
   return {
     group,
@@ -61,6 +72,7 @@ export function buildChunk(
     occluders: [...buildings.pickTargets.keys()].filter(object => object instanceof THREE.Mesh),
     tallestBuilding: buildings.tallestBuilding,
     setAppearance: buildings.setAppearance,
+    setGround: next => { groundDetail.visible = next === 'detailed'; },
     updateLabels: heading => roads.labels.update(heading),
     dispose() {
       if (disposed) return;
@@ -68,6 +80,7 @@ export function buildChunk(
       group.removeFromParent();
       buildings.dispose();
       roads.dispose();
+      surfaces.dispose();
     },
   };
 }

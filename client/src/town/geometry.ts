@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Position } from 'geojson';
 
 /** A world position on the ground: GeoJSON [x east, y north] maps to world [x, -y]. */
 export type Point2 = [x: number, z: number];
@@ -29,3 +30,6 @@ export function distanceToSegment(x: number, z: number, ax: number, az: number, 
   const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz), 0, 1);
   return Math.hypot(x - (ax + t * dx), z - (az + t * dz));
 }
+
+/** GeoJSON rings repeat their first point at the end; shapes don't need it. Y is north. */
+export const ringPoints = (ring: Position[]) => ring.slice(0, -1).map(([x, y]) => new THREE.Vector2(x, y));

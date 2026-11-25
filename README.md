@@ -18,7 +18,7 @@ geojson input file to generate based on a real imported data.
 client/src/
   main.ts     loads the town, wires the modules, runs the frame loop
   api/        calls to the server
-  scene/      renderer, camera, lights, ground
+  scene/      renderer, camera, lights, ground and its textures
   town/       roads, buildings, street labels, collision, tileManager (loads and disposes tiles around the car)
   car/        car model and driving
   camera/     chase and top-down camera
@@ -68,6 +68,11 @@ In development (`npm run dev`) the client keeps a flight recorder: the last ~100
 - Inside the zone the car steers itself onto the target exit and slows to 25 km/h, braking at 6 m/s² from the braking distance before the zone. A zone that follows within 40 m of the exit it just left keeps the 25 km/h cap through the gap. A quick tap (under 250 ms) of `A` or `D` inside the zone moves the target one exit to that side, so in a roundabout you tap until the arrow points where you want. Holding a key longer than that steers by hand, as before, and hides the arrow; 0.4 s after you let go, the car heads for the exit it now points at. The arrow is the route, and auto-steer drives exactly it (it steers toward a point a few meters ahead on the arrow). Through a single junction it is a smooth curve from the entry lane to the exit lane. Through a zone of several junctions, a roundabout or a dual-carriageway crossing, it follows the real roads between them in their direction of travel, so a roundabout is driven around its ring and a left turn there goes the long way around.
 - U-turn at a dead end: tap `A` or `D` before a dead end and the arrow draws a U, in the lane you drive in and out along the lane of the road coming back. The car goes through it at 20 km/h with a harder steering lock than the keys give, and leaves the way it came. With no turn queued the car stops at the dead end, as before.
 - Building collision is skipped while it is on, since the road decides where the car can be. Turning it off hands steering and collision back.
+
+### ground
+- The ground is dry earth: a warm tan texture with pebbles and a few cracks, and soft light and dark patches computed in the ground shader. It is a 2-triangle plane.
+- With the **Ground** setting on Detailed (the default, under Buildings in the settings dialog `P`), each tile's surface areas (`@surface`, see data) are drawn flat on top of the earth in their own color: grass (parks, gardens) `#6fae4f`, pitch `#4e9e3e`, forest floor `#5b7d3a`, scrub `#8c8a52`, meadow `#b0a865`, farmland `#a39a62`, orchard soil `#9c8a5e`, cemetery `#8f9a83`, parking `#73777c`, running track `#b5553f`, playground `#d9b98a`, paved `#bab6ad`, construction `#a07a50`, quarry `#d2c6a8`. Plain draws only the earth. The choice is saved in the browser and applies on Save without reloading the town; an unknown stored value counts as Detailed.
+- Surfaces draw in a fixed order (their rank, `client/src/town/surfaceStyles.ts`) instead of at stacked heights, with depth writes off, so they never flicker against the earth, each other or roads, at any camera height. A higher rank paints over a lower one (a pitch over its park, parking over both). Roads, buildings and the car draw after every ground layer with normal depth. A tile builds one mesh per rank and texture family it uses, typically 3 to 6 draw calls. Surfaces are flat: they never block the car, the camera or a click.
 
 ### navigation
 - Press `N`, or the arrow button at the top of the corner buttons, to open the Navigation dialog. It lists the town's favorites (save them with `F`) with their straight-line distance from the car. Navigate asks the server for the shortest legal route from the car (`POST /api/towns/:id/route`, see Routing) and closes the dialog.

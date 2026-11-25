@@ -3,6 +3,7 @@ import { SETTINGS_SHORTCUT } from '../config.ts';
 import type { StartMatch } from '../town/roads.ts';
 import { DEFAULT_VEHICLE, VEHICLES } from '../car/vehicles.ts';
 import type { Appearance } from '../town/buildings.ts';
+import type { GroundDetail } from '../town/townChunk.ts';
 import { createVehiclePreview } from './vehiclePreview.ts';
 import { ACCEL, KMH_PER_MPS, REVERSE_SHARE } from '../car/carController.ts';
 import {
@@ -45,6 +46,7 @@ export interface DialogValues {
   speedLimitKmh: number;
   vehicle: string;
   appearance: Appearance;
+  ground: GroundDetail;
   monitoring: boolean;
   roadLock: boolean;
 }
@@ -89,6 +91,8 @@ export function createSettingsDialog(options: SettingsDialogOptions): SettingsDi
   const roadLock = $<HTMLInputElement>('settings-road-lock');
   const appearanceRadios = [...document.querySelectorAll<HTMLInputElement>('input[name="settings-appearance"]')];
   const chosenAppearance = (): Appearance => appearanceRadios.find(r => r.checked)?.value === 'plain' ? 'plain' : 'realistic';
+  const groundRadios = [...document.querySelectorAll<HTMLInputElement>('input[name="settings-ground"]')];
+  const chosenGround = (): GroundDetail => groundRadios.find(r => r.checked)?.value === 'plain' ? 'plain' : 'detailed';
   const carPreview = createVehiclePreview($('settings-car-preview'), $('settings-car-name'), $('settings-car-size'));
 
   cars.innerHTML = VEHICLES.map(v =>
@@ -182,10 +186,11 @@ export function createSettingsDialog(options: SettingsDialogOptions): SettingsDi
 
   function open(): void {
     if (dialog.open) return;
-    const { startPoint: point, speedLimitKmh, vehicle, appearance, monitoring: shown, roadLock: locked } = options.initial();
+    const { startPoint: point, speedLimitKmh, vehicle, appearance, ground, monitoring: shown, roadLock: locked } = options.initial();
     monitoring.checked = shown;
     roadLock.checked = locked;
     for (const radio of appearanceRadios) radio.checked = radio.value === appearance;
+    for (const radio of groundRadios) radio.checked = radio.value === ground;
     for (const radio of radios) radio.checked = radio.value === vehicle;
     carsDetails.open = false; // the list is long, so it starts folded
     updateCarsSummary();
@@ -242,7 +247,7 @@ export function createSettingsDialog(options: SettingsDialogOptions): SettingsDi
     e.preventDefault();
     const point = read(), speedLimitKmh = parseLimit(limitInput.value);
     if (!point || speedLimitKmh === null) return;
-    const stored = options.onSave({ startPoint: point, speedLimitKmh, vehicle: chosenVehicle(), appearance: chosenAppearance(), monitoring: monitoring.checked, roadLock: roadLock.checked });
+    const stored = options.onSave({ startPoint: point, speedLimitKmh, vehicle: chosenVehicle(), appearance: chosenAppearance(), ground: chosenGround(), monitoring: monitoring.checked, roadLock: roadLock.checked });
     if (stored) {
       dialog.close();
     } else {
