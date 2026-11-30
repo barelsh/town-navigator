@@ -9,6 +9,8 @@ export const MAX_TREES_PER_TILE = 2000;
  * the whole town plant the same trees, and the whole town's trees still cull in tile-sized groups.
  */
 export const TREE_CELL = 500;
+/** Meters of the blocks a chunk's trees are instanced in, so the camera and the sun's shadow pass cull them. */
+export const TREE_BLOCK = 250;
 export const ROAD_CLEARANCE = 2;       // meters past a road's edge
 export const BUILDING_CLEARANCE = 1.5; // meters from a building's walls
 export const STREAM_CLEARANCE = 0.5;   // meters past a stream's water

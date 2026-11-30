@@ -8,7 +8,7 @@ import type { StreetSegment } from './roads.ts';
 import type { TreeKit } from './treeModels.ts';
 import {
   BUILDING_CLEARANCE, MAX_TREES_PER_TILE, NO_TREES, pickModel, planOf, ROAD_CLEARANCE, STREAM_CLEARANCE,
-  TREE_CELL, TREE_ROW_SPACING, TREE_SIZES, type TreeModel,
+  TREE_BLOCK, TREE_CELL, TREE_ROW_SPACING, TREE_SIZES, type TreeModel,
 } from './treeRules.ts';
 import { waterwayWidth } from './water.ts';
 
@@ -192,11 +192,11 @@ export interface ChunkTrees {
 
 const UP = new THREE.Vector3(0, 1, 0);
 
-/** One InstancedMesh per model and tile-sized cell: a tile chunk has at most 6, so at most 6 draw calls (plus shadows). */
+/** One InstancedMesh per model and 125 m block: a tile chunk has at most 96, but only the blocks in view or in the shadow box are drawn. */
 export function addTrees(parent: THREE.Object3D, trees: TreeInstance[], kit: TreeKit): ChunkTrees {
   const byModel = new Map<string, TreeInstance[]>();
   for (const t of trees) {
-    const group = `${t.model}:${Math.floor(t.x / TREE_CELL)}:${Math.floor(t.z / TREE_CELL)}`;
+    const group = `${t.model}:${Math.floor(t.x / TREE_BLOCK)}:${Math.floor(t.z / TREE_BLOCK)}`;
     const list = byModel.get(group);
     if (list) list.push(t); else byModel.set(group, [t]);
   }
@@ -210,7 +210,7 @@ export function addTrees(parent: THREE.Object3D, trees: TreeInstance[], kit: Tre
       mesh.setMatrixAt(i, matrix.compose(at.set(t.x, 0, t.z), turn, size.setScalar(t.scale)));
       mesh.setColorAt(i, shade.setScalar(t.shade));
     });
-    mesh.computeBoundingSphere(); // per-tile frustum and shadow culling
+    mesh.computeBoundingSphere(); // per-block frustum and shadow culling
     mesh.castShadow = mesh.receiveShadow = true;
     parent.add(mesh);
     meshes.push(mesh);

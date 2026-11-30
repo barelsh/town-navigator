@@ -5,7 +5,7 @@ import type { TownFeature } from '@town-navigator/shared';
 import type { Obstacle } from './collision.ts';
 import type { StreetSegment } from './roads.ts';
 import { createTreeKit, TREE_MODEL_NAMES, triangleCount } from './treeModels.ts';
-import { MAX_TREES_PER_TILE } from './treeRules.ts';
+import { MAX_TREES_PER_TILE, TREE_BLOCK } from './treeRules.ts';
 import { addTrees, plantTrees } from './trees.ts';
 
 const square = (x0: number, y0: number, x1: number, y1: number) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
@@ -116,17 +116,45 @@ test('the cap is per 500 m cell, so the whole town plants what its tiles plant',
   assert.deepEqual(keys(together), [...keys(plantTrees([left], [], [])), ...keys(plantTrees([right], [], []))].sort());
 });
 
-test('addTrees makes one instanced mesh per model used; dispose frees the instance buffers only', () => {
+test('addTrees makes one instanced mesh per model and block used; dispose frees the instance buffers only', () => {
   const kit = createTreeKit();
   const parent = new THREE.Group();
   const trees = plantTrees([forest(square(0, 0, 200, 200))], [], []);
   const planted = addTrees(parent, trees, kit);
   assert.equal(planted.count, trees.length);
-  assert.ok(planted.meshes.length >= 2 && planted.meshes.length <= 6);
+  assert.ok(planted.meshes.length >= 2 && planted.meshes.length <= 6 * 4, 'at most 6 models in each of the 4 blocks');
   assert.equal(planted.meshes.reduce((n, m) => n + m.count, 0), trees.length);
   assert.equal(parent.children.length, planted.meshes.length);
   const geometry = kit.geometry('pine');
   planted.dispose();
   assert.equal(parent.children.length, 0);
   assert.ok(geometry.getAttribute('position').count > 0, 'kit geometry survives');
+});
+
+test('trees are grouped in 125 m blocks, and every instance sits inside its mesh\'s block', () => {
+  const trees = plantTrees([forest(square(0, 0, 460, 460))], [], []);
+  const { meshes } = addTrees(new THREE.Group(), trees, createTreeKit());
+  assert.ok(meshes.length > 6, 'more than one mesh per model');
+  const m = new THREE.Matrix4(), at = new THREE.Vector3();
+  for (const mesh of meshes) {
+    const cells = new Set<string>();
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, m);
+      at.setFromMatrixPosition(m);
+      cells.add(`${Math.floor(at.x / TREE_BLOCK)},${Math.floor(at.z / TREE_BLOCK)}`);
+    }
+    assert.equal(cells.size, 1);
+  }
+  assert.equal(meshes.reduce((n, mesh) => n + mesh.count, 0), trees.length);
+});
+
+test('a camera looking at one corner of a tile draws only the blocks it touches', () => {
+  const trees = plantTrees([forest(square(0, 0, 460, 460))], [], []);
+  const { meshes } = addTrees(new THREE.Group(), trees, createTreeKit());
+  const camera = new THREE.PerspectiveCamera(20, 1, 0.5, 120); // a narrow view: the artifact's 60 deg x 1.6 camera sees about 91 deg and so the whole forest
+  camera.position.set(20, 5, -20); camera.lookAt(120, 5, -120); camera.updateMatrixWorld();
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(
+    new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  const drawn = meshes.filter(mesh => frustum.intersectsObject(mesh)); // uses the mesh's bounding sphere
+  assert.ok(drawn.length > 0 && drawn.length < meshes.length * 0.6, `${drawn.length} of ${meshes.length}`);
 });
