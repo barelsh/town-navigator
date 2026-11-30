@@ -8,9 +8,7 @@
 <body>
   <div id="status">Loading town…</div>
 
-  <div id="road-status" aria-live="polite"><span id="road-pill" hidden>ROAD</span><span id="turn-chip" hidden></span></div>
-
-  <div id="nav-card" role="status" aria-live="polite" hidden></div>
+  <div id="road-status" aria-live="polite"><span id="road-pill" hidden>AUTO-STEER</span><span id="turn-chip" hidden></span></div>
 
   <div id="hud">
     <b>Town Navigator</b><br />
@@ -26,6 +24,10 @@
 
   <div id="street" dir="rtl" hidden></div>
 
+  <!-- The navigation card, then the compass, in the top-right corner, so the road ahead stays clear. -->
+  <div id="top-right">
+  <div id="nav-card" role="status" aria-live="polite" hidden></div>
+
   <div id="compass">
     <svg viewBox="-50 -50 100 100" aria-hidden="true">
       <g id="compass-dial">
@@ -39,6 +41,7 @@
     </svg>
     <span id="compass-reading">0° N</span>
     <div id="location" aria-label="Car location"><span>E</span><span id="location-x"></span><span>N</span><span id="location-y"></span></div>
+  </div>
   </div>
 
   <div id="building-tooltip" role="dialog" aria-label="Building details" hidden>

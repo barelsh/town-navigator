@@ -12,17 +12,25 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd3ff; fon
   font-size: 13px; line-height: 1.5; pointer-events: none;
 }
 #hud b { color: #ffd166; }
-/* Stick to roads status, floating at the top center where the eye is: the ROAD pill and the queued turn. */
+/* Stick to roads status, floating at the top center where the eye is: the AUTO-STEER pill and the queued turn.
+   The pill stays centered; the queued turn's chip sits on the side of the turn. */
 #road-status {
   position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
-  display: flex; align-items: center; gap: 10px; pointer-events: none; z-index: 5;
+  width: min(480px, calc(100vw - 24px));
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; column-gap: 10px;
+  pointer-events: none; z-index: 5;
 }
+#road-pill { grid-column: 2; grid-row: 1; }
+#turn-chip { grid-row: 1; }
+#turn-chip.left { grid-column: 1; justify-self: end; }
+#turn-chip.right { grid-column: 3; justify-self: start; }
 #road-pill, #turn-chip { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); white-space: nowrap; }
 #road-pill {
   padding: 6px 16px; border-radius: 8px;
   background: #ffd166; color: #141820; font: 700 16px ui-monospace, Menlo, monospace; letter-spacing: 0.1em;
 }
-#road-pill.free { opacity: 0.6; } /* steering is free inside a junction zone */
+/* steering is free inside a junction zone: FREE STEER, outlined */
+#road-pill.free { background: rgba(20, 24, 32, 0.72); color: #ffd166; outline: 2px solid #ffd166; outline-offset: -2px; }
 #turn-chip {
   padding: 6px 18px; border-radius: 22px;
   background: #1d222c; color: #ffd166; border: 2px solid #ffd166; font: 700 20px system-ui, sans-serif;
@@ -34,8 +42,18 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd3ff; fon
 @media (max-width: 899px) { #road-status { top: auto; bottom: 84px; } } /* a narrow window has no room beside the info box: sit above the street name */
 @media (prefers-reduced-motion: reduce) { #turn-chip { animation: none; } }
 
+/* The navigation card, then the compass, in the top-right corner (the road ahead stays clear). */
+#top-right {
+  position: fixed; top: 12px; right: 12px; z-index: 5;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
+}
+/* Between 900 and 1199 px a right-side chip can reach the card: start the column below the pill row. */
+@media (min-width: 900px) and (max-width: 1199px) {
+  #top-right:has(> #nav-card:not([hidden])) { top: 58px; }
+}
+
 #compass {
-  position: fixed; top: 12px; right: 12px; padding: 8px 8px 6px;
+  padding: 8px 8px 6px;
   background: rgba(20, 24, 32, 0.72); color: #fff; border-radius: 10px;
   font-size: 13px; text-align: center; pointer-events: none;
 }
@@ -288,10 +306,14 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd3ff; fon
 #navigation-dialog .nav-empty button { all: unset; cursor: pointer; color: #ffd166; text-decoration: underline; text-underline-offset: 2px; }
 
 #nav-card {
-  position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 5;
-  width: min(330px, calc(100vw - 32px)); box-sizing: border-box; overflow: hidden; pointer-events: none;
-  background: rgba(20, 24, 32, 0.88); color: #fff; border: 1px solid rgba(34, 211, 238, 0.35); border-radius: 12px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); font: 13px/1.5 system-ui, sans-serif;
+  width: min(310px, calc(100vw - 24px)); box-sizing: border-box; overflow: hidden; pointer-events: none;
+  /* see-through, with a blur so the scene behind doesn't fight the text */
+  background: rgba(20, 24, 32, 0.55); -webkit-backdrop-filter: blur(8px) saturate(1.1); backdrop-filter: blur(8px) saturate(1.1);
+  color: #fff; border: 1px solid rgba(34, 211, 238, 0.35); border-radius: 12px; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3); font: 13px/1.5 system-ui, sans-serif;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  #nav-card { background: rgba(20, 24, 32, 0.72); }
 }
 #nav-card[hidden] { display: none; }
 #nav-card.error { border-color: #ff9c8a; }
@@ -304,7 +326,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd3ff; fon
 #nav-card .nav-then b { color: #22d3ee; font-size: 15px; }
 #nav-card .nav-foot {
   display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px 6px 14px;
-  border-top: 1px solid #333b47; font-size: 12px; color: #a9b3bf; font-variant-numeric: tabular-nums;
+  border-top: 1px solid rgba(255, 255, 255, 0.14); font-size: 12px; color: #a9b3bf; font-variant-numeric: tabular-nums;
 }
 #nav-card .nav-msg { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 8px 10px 14px; font-weight: 600; }
 #nav-card .nav-msg .nav-glyph { font-size: 22px; }
@@ -316,5 +338,4 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9fd3ff; fon
 #nav-card .nav-stop:hover { background: #333b47; color: #fff; }
 #nav-card.pulse { animation: nav-pulse 0.6s ease-out; }
 @keyframes nav-pulse { from { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.7); } to { box-shadow: 0 0 0 14px rgba(34, 211, 238, 0); } }
-@media (max-width: 899px) { #nav-card { top: 12px; } }
 @media (prefers-reduced-motion: reduce) { #nav-card.pulse { animation: none; } }

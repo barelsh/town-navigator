@@ -1,4 +1,5 @@
-// The HUD side of choosing the next turn: a chip after the ROAD pill that names the queued turn, and one curved
+// The HUD side of choosing the next turn: a chip beside the AUTO-STEER pill, on the side of the turn, that names the
+// queued turn, and one curved
 // arrow on the road that shows the path the car will take through the next junction.
 //
 // The arrow is a single mesh, one draw call: a violet halo, a solid violet body, a flowing white core and a head, all
@@ -42,6 +43,8 @@ export function createTurnIntent(scene: THREE.Scene, material: GlowMaterial): Tu
         chipOnRoute = routed;
         chip.hidden = intent === null;
         if (intent) chip.textContent = `${intent === 'left' ? '◀ Next left' : 'Next right ▶'}${routed ? ' ✓' : ''}`;
+        chip.classList.toggle('left', intent === 'left');
+        chip.classList.toggle('right', intent === 'right');
         chip.classList.toggle('on-route', routed);
       }
       material.uniforms.uTime.value = seconds;

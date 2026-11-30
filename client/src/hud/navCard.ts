@@ -1,4 +1,4 @@
-// The navigation card at the top of the screen (TN-39): the next turn with a countdown, the turn after it when it is
+// The navigation card in the top-right corner (TN-39, TN-46): the next turn with a countdown, the turn after it when it is
 // close, and the distance and time left. Messages (calculating, rerouting, arrived, errors) replace the turn.
 //
 // The text refreshes 4 times a second, like the location readout, and the DOM is written only when it changes.
@@ -34,7 +34,7 @@ export function createNavCard({ onStop }: { onStop(): void }): NavCard {
     return `<div class="nav-now"><span class="nav-glyph" aria-hidden="true">${esc(view.glyph)}</span>`
       + `<div><div class="nav-dist">${esc(formatDistance(view.distance))}</div><div class="nav-what" dir="auto">${esc(view.text)}</div>${road}</div></div>`
       + then
-      + `<div class="nav-foot"><span dir="auto">To ${esc(view.destination)} · ${esc(formatLength(view.left))} · ${esc(formatDuration(view.eta))}</span>${stop}</div>`;
+      + `<div class="nav-foot"><span dir="auto">To <bdi>${esc(view.destination)}</bdi> · ${esc(formatLength(view.left))} · ${esc(formatDuration(view.eta))}</span>${stop}</div>`;
   }
 
   card.addEventListener('click', e => {
