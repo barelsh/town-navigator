@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const osmtogeojson = require('osmtogeojson');
 const { clipPolygon, clipLine } = require('./clip.js');
+const { bestAnchor } = require('./playset.js');
 const { surfaceKindOf, WATERWAY_TYPES } = require('./surfaceRules.js');
 
 const DATA_DIR = path.join(__dirname, '..');
@@ -231,7 +232,7 @@ function normalize(raw, { previousOrigin } = {}) {
   });
 
   // Stamp each area's surface kind and clip areas and waterways to the ground (bbox + margin).
-  const clipStats = { brokenRings: 0, clipped: 0, outside: 0, kinds: {}, waterways: 0, trees: 0 };
+  const clipStats = { brokenRings: 0, clipped: 0, outside: 0, kinds: {}, waterways: 0, trees: 0, playsets: 0 };
   const extent = [target.minX - GROUND_MARGIN, target.minY - GROUND_MARGIN, target.maxX + GROUND_MARGIN, target.maxY + GROUND_MARGIN];
   const inside = ([x, y]) => x >= extent[0] && x <= extent[2] && y >= extent[1] && y <= extent[3];
   features = features.flatMap((feature) => {
@@ -245,7 +246,15 @@ function normalize(raw, { previousOrigin } = {}) {
         return [];
       }
       clipStats.kinds[kind] = (clipStats.kinds[kind] ?? 0) + 1;
-      return [{ ...feature, properties: { ...p, '@surface': kind }, geometry }];
+      const properties = { ...p, '@surface': kind };
+      if (kind === 'playground') {
+        const anchor = bestAnchor(geometry); // x, y, radius, angle of the playset (TN-47)
+        if (anchor) {
+          properties['@playset'] = anchor.join(',');
+          clipStats.playsets++;
+        }
+      }
+      return [{ ...feature, properties, geometry }];
     }
     if (selective && !isRoadOrBuilding(p) && feature.geometry?.type === 'LineString') {
       geometry = clipLines(geometry, extent);
@@ -309,6 +318,7 @@ function main() {
   if (clipStats) {
     const kinds = Object.entries(clipStats.kinds).sort((a, b) => b[1] - a[1]);
     console.log(`Surfaces: ${kinds.reduce((sum, [, n]) => sum + n, 0)} (${kinds.map(([k, n]) => `${n} ${k}`).join(', ')})`);
+    console.log(`Playsets: ${clipStats.playsets} of ${clipStats.kinds.playground ?? 0} playgrounds`);
     console.log(`Waterways: ${clipStats.waterways} · trees: ${clipStats.trees} (mapped points and rows) · outside the ground: ${clipStats.outside}`);
     console.log(`Dropped ${osmStats.dropped} features that are not drawn · duplicate elements: ${osmStats.duplicates} · broken multipolygon rings skipped: ${clipStats.brokenRings}`);
     console.log(`Ground: bbox + ${GROUND_MARGIN} m`);

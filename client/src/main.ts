@@ -7,7 +7,7 @@ import { createCarModel } from './car/carModel.ts';
 import { createRoadLock, type LockSnapshot } from './car/roadLock.ts';
 import { createDebugLog } from './debug/debugLog.ts';
 import { chaseOffset } from './car/vehicles.ts';
-import { APPEARANCE_SHORTCUT, DEFAULT_TOWN, MONITORING_SHORTCUT, ROAD_LOCK_SHORTCUT, TOWN_LOAD_MODE } from './config.ts';
+import { APPEARANCE_SHORTCUT, DEFAULT_TOWN, GROUND_SHORTCUT, MONITORING_SHORTCUT, ROAD_LOCK_SHORTCUT, TOWN_LOAD_MODE } from './config.ts';
 import { createBuildingTooltip } from './hud/buildingTooltip.ts';
 import { createCompass } from './hud/compass.ts';
 import { createFavoritesDialog } from './hud/favoritesDialog.ts';
@@ -313,6 +313,14 @@ async function main(): Promise<void> {
         debugLog?.event('appearance', { appearance });
         tiles.setAppearance(appearance);
         saveSettings({ ...loadSettings(), appearance });
+      }
+      if (e.code === GROUND_SHORTCUT && plainKey && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) {
+        // Flips the saved ground between Detailed and Plain; the dialog's Ground choice stays the way to pick one explicitly.
+        ground = ground === 'plain' ? 'detailed' : 'plain';
+        debugLog?.event('ground', { ground });
+        tiles.setGround(ground);
+        saveSettings({ ...loadSettings(), ground });
+        toast(ground === 'plain' ? 'Ground: Plain' : 'Ground: Detailed');
       }
       if (e.code === 'Escape' && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) tooltip.close();
     });

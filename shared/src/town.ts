@@ -17,7 +17,11 @@ export type RoadFeature = Feature<LineString, TownProperties> & {
 export type SurfaceKind = 'grass' | 'pitch' | 'meadow' | 'scrub' | 'forest' | 'orchard' | 'farmland' | 'cemetery'
   | 'playground' | 'track' | 'parking' | 'paved' | 'construction' | 'quarry' | 'water' | 'pool';
 
-/** A ground area; pieces cut at tile borders carry `part`. */
+/**
+ * A ground area; pieces cut at tile borders carry `part`. A playground also carries `@playset` (TN-47), the
+ * string "x,y,radius,angle" of its largest inscribed circle (meters, [x east, y north]) and the angle of its
+ * longest edge in radians. Every piece of a cut playground carries it.
+ */
 export type SurfaceFeature = Feature<Polygon | MultiPolygon, TownProperties & { '@surface': SurfaceKind }>;
 export type WaterwayFeature = Feature<LineString, TownProperties & { waterway: string }>;
 export type TreeFeature = Feature<Point | LineString, TownProperties & { natural: 'tree' | 'tree_row' }>;

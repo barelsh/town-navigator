@@ -6,6 +6,8 @@ import { addBuildings, type Appearance } from './buildings.ts';
 import type { Obstacle } from './collision.ts';
 import { toWorldJunctions, type WorldJunction } from './roadGraph.ts';
 import { addRoads, createRoadKit, type RoadKit, type StreetSegment } from './roads.ts';
+import { addPlaysets, placePlaysets } from './playgrounds.ts';
+import { createPlaysetKit, type PlaysetKit } from './playsetModel.ts';
 import { createSchoolFacadeKit, type SchoolFacadeKit } from './schoolFacade.ts';
 import { createLabelKit, type LabelKit } from './streetLabels.ts';
 import { addSurfaces, createSurfaceKit, type SurfaceKit } from './surfaces.ts';
@@ -24,6 +26,7 @@ export interface TownKit {
   surfaces: SurfaceKit; // detail materials for the ground surfaces
   water: WaterKit;      // water, bank and shore materials and the shared shimmer clock
   trees: TreeKit;       // the six tree geometries and their material
+  playsets: PlaysetKit; // the playground playset's geometries and materials
 }
 
 /** Detailed draws the surfaces, water and trees; Plain leaves only the earth. */
@@ -56,6 +59,7 @@ export function createTownKit(renderer: THREE.WebGLRenderer): TownKit {
     surfaces: createSurfaceKit(renderer.capabilities.getMaxAnisotropy()),
     water: createWaterKit(renderer.capabilities.getMaxAnisotropy()),
     trees: createTreeKit(),
+    playsets: createPlaysetKit(),
   };
 }
 
@@ -65,11 +69,12 @@ export function buildChunk(
   const group = new THREE.Group();
   const buildings = addBuildings(group, features, kit, appearance);
   const roads = addRoads(group, features, kit);
-  const groundDetail = new THREE.Group(); // the surfaces, water and trees
+  const groundDetail = new THREE.Group(); // the surfaces, water, trees and playsets
   group.add(groundDetail);
   const surfaces = addSurfaces(groundDetail, features, kit.surfaces);
   const water = addWater(groundDetail, features, kit.water);
   const trees = addTrees(groundDetail, plantTrees(features, roads.segments, buildings.obstacles), kit.trees);
+  const playsets = addPlaysets(groundDetail, placePlaysets(features), kit.playsets);
   groundDetail.visible = ground === 'detailed';
   let disposed = false;
   return {
@@ -92,6 +97,7 @@ export function buildChunk(
       surfaces.dispose();
       water.dispose();
       trees.dispose();
+      playsets.dispose();
     },
   };
 }
