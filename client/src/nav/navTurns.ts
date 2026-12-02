@@ -6,6 +6,7 @@
 
 import { exitLanePoint, laneOffset, routeHeading, routeThrough, type LanePoint, type Vec2 } from '../car/turnRoute.ts';
 import { buildArrowArrays, buildRimArrays, appendArrays, CYAN, type ArrowArrays } from '../hud/turnArrow.ts';
+import type { Height } from '../scene/lift.ts';
 import type { RoadGraph, Zone, ZoneExit } from '../town/roadGraph.ts';
 import { roadStyle } from '../town/roadStyles.ts';
 import { isShown, type WorldManeuver, type WorldRoute } from './routeProgress.ts';
@@ -244,7 +245,7 @@ export interface OnRoute { zone: Zone; path: Vec2[] }
  * The arrows' arrays: a full cyan arrow per turn, except at the zone where the queued turn is the route's, which gets
  * the cyan rim along the violet arrow's own path instead.
  */
-export function turnArrays(turns: NavTurn[], onRoute: OnRoute | null, y: number): ArrowArrays {
+export function turnArrays(turns: NavTurn[], onRoute: OnRoute | null, y: Height): ArrowArrays {
   const out: ArrowArrays = { positions: [], colors: [], along: [], core: [], indices: [] };
   for (const turn of turns) {
     appendArrays(out, onRoute && onRoute.zone === turn.zone

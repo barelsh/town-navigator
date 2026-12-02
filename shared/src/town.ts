@@ -13,6 +13,13 @@ export type RoadFeature = Feature<LineString, TownProperties> & {
   osm?: { nodes: number[] };
 };
 
+/**
+ * `@grade` (TN-51), stamped by the tiler on every piece of a bridge or tunnel when the town has heights:
+ * "<h0> <h1> <L> <s0> <dir>", the ground heights above sea level at the two ends of the chain of connected bridge or
+ * tunnel ways, the chain's length, the piece's distance along the chain at its first coordinate, and +1 or -1 when the
+ * piece's coordinates run with or against the chain. The deck runs straight between the two ends.
+ */
+
 /** What an area is, stamped as `@surface` by the normalizer (TN-41). */
 export type SurfaceKind = 'grass' | 'pitch' | 'meadow' | 'scrub' | 'forest' | 'orchard' | 'farmland' | 'cemetery'
   | 'playground' | 'track' | 'parking' | 'paved' | 'construction' | 'quarry' | 'water' | 'pool';

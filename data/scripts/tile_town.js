@@ -19,13 +19,17 @@
 // gets a tile (empty ones too, so the ground has no holes) and each tile gets
 // `heights`: a 10 m grid of ground heights with a 1-post ring around it (see
 // dem.js). The index gets the town's range and each tile's min and max.
+//
+// With the DEM present, every bridge and tunnel piece also gets `@grade` (grade.js): the chain's ground heights at its two
+// ends, so the client can run the deck straight between them instead of draping it over the valley.
 
 const fs = require('fs');
 const path = require('path');
 const { DRIVABLE_HIGHWAYS, onewayOf, nodeDegrees } = require('./roadRules.js');
 const { clipPolygon, boundsOf } = require('./clip.js');
 const { isTreePoint } = require('./surfaceRules.js');
-const { DEM_MARGIN, SOURCE: DEM_SOURCE, STEP: DEM_STEP, openTownDem, bakeHeights, encodeHeights, innerRange } = require('./dem.js');
+const { DEM_MARGIN, SOURCE: DEM_SOURCE, STEP: DEM_STEP, openTownDem, bakeHeights, encodeHeights, innerRange, toLonLat } = require('./dem.js');
+const { GRADE_TAG, gradeKind, buildGradeChains, gradeString } = require('./grade.js');
 
 const DATA_DIR = path.join(__dirname, '..');
 const TILES_DIR = path.join(DATA_DIR, 'tiles');
@@ -76,27 +80,33 @@ function crossings([ax, ay], [bx, by], size) {
 }
 
 // Cuts a line at grid lines. Returns [{ key: {tx, ty}, coords }] in line order.
+// Each piece also says how far along the line it starts (`start`, meters), for the bridge grade.
 function splitLine(coords, size) {
   const pieces = [];
   let current = [coords[0]];
   let key = tileOf(coords[0], size);
+  let start = 0;     // distance along the line at the current piece's first coordinate
+  let travelled = 0; // distance along the line at coords[i - 1]
   for (let i = 1; i < coords.length; i++) {
     const a = coords[i - 1];
     const b = coords[i];
+    const segment = Math.hypot(b[0] - a[0], b[1] - a[1]);
     for (const t of crossings(a, b, size)) {
       const p = [round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t)];
       current.push(p);
       // Name the next tile from just past the cut, so a cut exactly on a corner is handled.
       const next = tileOf(lerp(a, b, t + 1e-9), size);
       if (next.tx !== key.tx || next.ty !== key.ty) {
-        pieces.push({ key, coords: current });
+        pieces.push({ key, coords: current, start });
         current = [p];
         key = next;
+        start = travelled + t * segment;
       }
     }
     current.push(b);
+    travelled += segment;
   }
-  pieces.push({ key, coords: current });
+  pieces.push({ key, coords: current, start });
   return pieces.filter((piece) => piece.coords.length >= 2 && length(piece.coords) > 0.01);
 }
 
@@ -215,7 +225,7 @@ function readSource(town) {
   return { source, fileName };
 }
 
-function assign(source, size) {
+function assign(source, size, grades = new Map()) {
   const tiles = new Map(); // "tx,ty" -> { tx, ty, features }
   const put = (key, feature) => {
     const id = `${key.tx},${key.ty}`;
@@ -258,13 +268,16 @@ function assign(source, size) {
       stats.roads++;
       const pieces = splitLine(geometry.coordinates, size);
       stats.pieces += pieces.length;
+      const grade = grades.get(feature.id);
+      const withGrade = (piece) => (grade ? { [GRADE_TAG]: gradeString(grade, piece.start) } : {});
       if (pieces.length === 1 && pieces[0].coords.length === geometry.coordinates.length) {
-        put(pieces[0].key, feature); // inside one tile: written unchanged
+        // inside one tile: written unchanged, but for the grade
+        put(pieces[0].key, grade ? { ...feature, properties: { ...feature.properties, ...withGrade(pieces[0]) } } : feature);
       } else {
         pieces.forEach((piece, part) => {
           put(piece.key, {
             ...feature,
-            properties: { ...feature.properties, part },
+            properties: { ...feature.properties, part, ...withGrade(piece) },
             geometry: { ...geometry, coordinates: piece.coords },
           });
         });
@@ -280,12 +293,32 @@ function assign(source, size) {
   return { tiles, stats };
 }
 
+// Grades for every bridge and tunnel of the town: the DEM's ground height at the two ends of each chain.
+function gradeChains(source, dem) {
+  const ways = source.features
+    .filter((f) => f.geometry?.type === 'LineString' && f.id !== undefined && gradeKind(f.properties))
+    .map((f) => ({ id: f.id, kind: gradeKind(f.properties), layer: f.properties.layer, coords: f.geometry.coordinates, nodes: f.osm?.nodes }));
+  // The ground the client draws: the DEM's 10 m posts (whole centimeters), interpolated on the same two triangles per
+  // cell as the terrain mesh and heightAt (client/src/scene/heightField.ts), so a deck starts exactly on the road's ground.
+  const post = (i, j) => Math.round(dem.heightAt(...toLonLat(source.origin, i * DEM_STEP, j * DEM_STEP)) * 100) / 100;
+  const groundAt = (x, y) => {
+    const fx = x / DEM_STEP, fy = y / DEM_STEP, i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+    const p00 = post(i, j), p11 = post(i + 1, j + 1);
+    return u >= v
+      ? p00 + u * (post(i + 1, j) - p00) + v * (p11 - post(i + 1, j))
+      : p00 + v * (post(i, j + 1) - p00) + u * (p11 - post(i, j + 1));
+  };
+  return buildGradeChains(ways, groundAt);
+}
+
 function main() {
   const { town, size } = parseArgs(process.argv.slice(2));
   const { source, fileName } = readSource(town);
   const junctions = buildJunctions(source);
   const hasNodeIds = junctions.some((j) => j.id !== null);
-  const { tiles, stats } = assign(source, size);
+  const { dem, missing } = openTownDem(source.origin, source.bbox, DEM_MARGIN);
+  const graded = dem ? gradeChains(source, dem) : null;
+  const { tiles, stats } = assign(source, size, graded?.grades);
   for (const junction of junctions) {
     const key = tileOf([junction.x, junction.y], size);
     const id = `${key.tx},${key.ty}`;
@@ -294,7 +327,6 @@ function main() {
   }
 
   // Ground heights from the DEM fetched by npm run dem: every grid cell gets a tile, so the ground has no holes.
-  const { dem, missing } = openTownDem(source.origin, source.bbox, DEM_MARGIN);
   if (dem) {
     const present = [...tiles.values()];
     const [minTx, maxTx] = [Math.min(...present.map((t) => t.tx)), Math.max(...present.map((t) => t.tx))];
@@ -390,6 +422,8 @@ function main() {
   }
   if (dem) {
     console.log(`Heights: ${DEM_SOURCE}, ${DEM_STEP} m posts, ${heightsSummary.min.toFixed(1)} to ${heightsSummary.max.toFixed(1)} m`);
+    const { chains, bridges, tunnels, fallbacks } = graded.stats;
+    console.log(`Graded: ${chains} chains (${bridges} bridges, ${tunnels} tunnels), ${fallbacks} branching fallbacks`);
   } else {
     console.log(`No heights: run npm run dem -- ${town} (missing ${missing.map((file) => path.basename(file)).join(', ')})`);
   }

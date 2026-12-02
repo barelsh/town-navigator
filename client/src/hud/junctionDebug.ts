@@ -3,6 +3,7 @@
 // Two draw calls: one mesh for rings and discs, one LineSegments for the exit ticks.
 
 import * as THREE from 'three';
+import type { Height } from '../scene/lift.ts';
 import type { RoadGraph, ZoneExit } from '../town/roadGraph.ts';
 import { ROAD_LINE_Y } from '../town/roads.ts';
 
@@ -30,7 +31,8 @@ export interface JunctionDebug {
   setCandidate(exit: ZoneExit | null): void;
 }
 
-export function createJunctionDebug(scene: THREE.Scene): JunctionDebug {
+/** `height(offset)` is where the overlay sits: a flat y, or a function that lifts it onto the road (TN-51). */
+export function createJunctionDebug(scene: THREE.Scene, height: (offset: number) => Height = offset => offset): JunctionDebug {
   const group = new THREE.Group();
   group.name = 'junctionDebug';
   group.visible = false;
@@ -42,7 +44,6 @@ export function createJunctionDebug(scene: THREE.Scene): JunctionDebug {
   const surface = new THREE.Mesh(new THREE.BufferGeometry(), surfaceMaterial);
   const ticks = new THREE.LineSegments(new THREE.BufferGeometry(), lineMaterial);
   for (const object of [surface, ticks]) {
-    object.position.y = OVERLAY_Y;
     object.frustumCulled = false; // spans the 3 x 3; cheaper than recomputing bounds
     group.add(object);
   }
@@ -70,13 +71,17 @@ export function createJunctionDebug(scene: THREE.Scene): JunctionDebug {
     shown = graph;
     tickOf.clear();
     lit = null;
+    // A flat height moves the objects; a function lifts every vertex onto the road and the objects stay at 0.
+    const lift = height(OVERLAY_Y);
+    for (const object of [surface, ticks]) object.position.y = typeof lift === 'number' ? lift : 0;
+    const yAt = (x: number, z: number) => (typeof lift === 'number' ? 0 : lift(x, z));
     const positions: number[] = [];
     const colors: number[] = [];
     const tickPositions: number[] = [];
     const tickColors: number[] = [];
     const triangle = (color: THREE.Color, ...points: [number, number][]) => {
       for (const [x, z] of points) {
-        positions.push(x, 0, z);
+        positions.push(x, yAt(x, z), z);
         colors.push(color.r, color.g, color.b);
       }
     };
@@ -107,7 +112,7 @@ export function createJunctionDebug(scene: THREE.Scene): JunctionDebug {
         const t = -b + Math.sqrt(Math.max(0, b * b - c));
         const x0 = exit.from.x + dx * t, z0 = exit.from.z + dz * t;
         tickOf.set(exit, { first: tickPositions.length / 3, color: exit.flow === 'in' ? ARRIVE_COLOR : EXIT_COLOR });
-        tickPositions.push(x0, 0, z0, x0 + dx * TICK_LENGTH, 0, z0 + dz * TICK_LENGTH);
+        tickPositions.push(x0, yAt(x0, z0), z0, x0 + dx * TICK_LENGTH, yAt(x0 + dx * TICK_LENGTH, z0 + dz * TICK_LENGTH), z0 + dz * TICK_LENGTH);
         const tick = exit.flow === 'in' ? ARRIVE_COLOR : EXIT_COLOR;
         tickColors.push(tick.r, tick.g, tick.b, tick.r, tick.g, tick.b);
       }

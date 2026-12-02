@@ -71,3 +71,40 @@ export function roadStyle({ highway, lanes, surface }: TownProperties): RoadStyl
     line: Boolean(style.line) && laneCount !== 1,
   };
 }
+
+/** The gray of a bridge's side face (TN-51). */
+export const BRIDGE_SIDE_COLOR = 0x8a8f96;
+
+/** A bridge or tunnel's grade, stamped by the tiler as `@grade` (data/scripts/grade.js). */
+export interface Grade {
+  /** Ground height above sea level at the chain's first and last point, meters. */
+  h0: number;
+  h1: number;
+  /** The chain's length. */
+  L: number;
+  /** Distance along the chain at the piece's first coordinate. */
+  s0: number;
+  /** +1 when the piece's coordinates run with the chain, -1 against it. */
+  dir: 1 | -1;
+}
+
+/** 'bridge' or 'tunnel' for a way's tags, or null. Any value but "no" counts, a bridge first. */
+export function gradeKindOf(tags: TownProperties): 'bridge' | 'tunnel' | null {
+  if (tags.bridge && tags.bridge !== 'no') return 'bridge';
+  if (tags.tunnel && tags.tunnel !== 'no') return 'tunnel';
+  return null;
+}
+
+/** The piece's grade, or null when it has none or it is malformed. */
+export function gradeOf(tags: TownProperties): Grade | null {
+  const value = (tags as Record<string, unknown>)['@grade'];
+  if (typeof value !== 'string') return null;
+  const [h0, h1, L, s0, dir] = value.trim().split(/\s+/).map(Number);
+  return [h0, h1, L, s0].every(Number.isFinite) && (dir === 1 || dir === -1) && L > 0 ? { h0, h1, L, s0, dir } : null;
+}
+
+/** The deck's height above sea level `d` meters along the piece, on the chain's straight grade. */
+export function deckAt(grade: Grade, d: number): number {
+  const s = (grade.s0 + grade.dir * d) / grade.L;
+  return grade.h0 + (grade.h1 - grade.h0) * Math.min(Math.max(s, 0), 1);
+}

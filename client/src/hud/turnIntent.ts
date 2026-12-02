@@ -9,6 +9,7 @@
 import type * as THREE from 'three';
 import type { Side, TurnArrow } from '../car/roadLock.ts';
 import { ROAD_LINE_Y } from '../town/roads.ts';
+import type { Height } from '../scene/lift.ts';
 import { createGlowMesh, toGeometry, type GlowMaterial } from './glowRibbon.ts';
 import { buildArrowArrays } from './turnArrow.ts';
 
@@ -20,13 +21,16 @@ export interface TurnIntentOptions {
 }
 
 export interface TurnIntent {
+  /** Rebuilds the arrow on the next update, when the ground under it changed (Heights on or off). */
+  invalidate(): void;
   /**
    * Shows the queued turn on the chip and the arrow on the road (null: none). `seconds` runs the core's flow.
    */
   update(intent: Side | null, arrow: TurnArrow | null, seconds: number, options?: TurnIntentOptions): void;
 }
 
-export function createTurnIntent(scene: THREE.Scene, material: GlowMaterial): TurnIntent {
+/** `height(offset)` is where the arrow sits: a flat y, or a function that lifts it onto the road (TN-51). */
+export function createTurnIntent(scene: THREE.Scene, material: GlowMaterial, height: (offset: number) => Height = offset => offset): TurnIntent {
   const chip = document.getElementById('turn-chip')!;
 
   const mesh = createGlowMesh(material, 'turnArrow', 11); // over the navigation overlay's cyan
@@ -36,6 +40,7 @@ export function createTurnIntent(scene: THREE.Scene, material: GlowMaterial): Tu
   let chipSide: Side | null = null;
   let chipOnRoute = false;
   return {
+    invalidate() { builtFor = -1; },
     update(intent, arrow, seconds, { onRoute = false } = {}) {
       const routed = intent !== null && onRoute;
       if (intent !== chipSide || routed !== chipOnRoute) {
@@ -53,7 +58,7 @@ export function createTurnIntent(scene: THREE.Scene, material: GlowMaterial): Tu
       if (arrow.version !== builtFor) {
         builtFor = arrow.version;
         mesh.geometry.dispose();
-        mesh.geometry = toGeometry(buildArrowArrays(arrow.path, arrow.heading, ARROW_Y));
+        mesh.geometry = toGeometry(buildArrowArrays(arrow.path, arrow.heading, height(ARROW_Y)));
       }
     },
   };

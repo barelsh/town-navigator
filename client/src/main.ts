@@ -27,6 +27,7 @@ import { createNavigation } from './nav/navigation.ts';
 import { isShown } from './nav/routeProgress.ts';
 import { createStreetReadout } from './hud/streetReadout.ts';
 import { createHeightField } from './scene/heightField.ts';
+import type { Height } from './scene/lift.ts';
 import { addGround, createStage } from './scene/stage.ts';
 import { buildingInfo } from './town/buildingInfo.ts';
 import { createBuildingPicker } from './town/buildingPicker.ts';
@@ -48,7 +49,12 @@ async function main(): Promise<void> {
 
     const settings = loadSettings();
     const perf = createPerfMonitor(renderer);
-    const junctionDebug = createJunctionDebug(scene); // the road graph overlay shows with the panel
+    // Where an on-road overlay sits: flat as before, or, with Heights on, lifted onto the road or deck under each point.
+    // nearY (the previous point of the path, or the car's height for the first) picks the bridge or the road below it.
+    const roadHeight = (offset: number): Height => heights
+      ? (x, z, near) => tiles.surfaceAt(x, z, near ?? car.position.y) + offset
+      : offset;
+    const junctionDebug = createJunctionDebug(scene, roadHeight); // the road graph overlay shows with the panel
     const setMonitoring = (visible: boolean) => {
       perf.setVisible(visible);
       junctionDebug.setVisible(visible);
@@ -121,8 +127,8 @@ async function main(): Promise<void> {
     });
     const speedDisplay = createSpeedDisplay();
     const glow = createGlowMaterial(); // one material for the violet arrow and the cyan route
-    const turnIntent = createTurnIntent(scene, glow);
-    const navOverlay = createNavOverlay(scene, glow);
+    const turnIntent = createTurnIntent(scene, glow, roadHeight);
+    const navOverlay = createNavOverlay(scene, glow, roadHeight);
 
     // --- Stick to roads
     const carPose = () => ({ x: car.position.x, z: car.position.z, heading: car.heading });
@@ -171,6 +177,8 @@ async function main(): Promise<void> {
       heights = on;
       const started = performance.now();
       tiles.setHeights(on); // rebuilds the loaded tiles now
+      turnIntent.invalidate(); // the arrows and the route line follow the new ground
+      navOverlay.invalidate();
       earth.position.y = on ? EARTH_BELOW_TERRAIN : 0;
       car.setPose(car.position.x, car.position.z, car.heading); // same x/z and heading, on the new ground
       followCamera.jumpTo(car.position, car.heading);

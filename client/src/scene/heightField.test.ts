@@ -76,3 +76,24 @@ test('a post is decoded as (base * 100 + cm) / 100 minus the datum', () => {
   const heights = decodeHeights(tileOf(() => 72.34), 22.5);
   assert.ok(Math.abs(heights[0] - (72.34 - 22.5)) < 1e-4);
 });
+
+test('a point just past a loaded tile reads that tile\'s ring until the next tile arrives, then agrees with it', () => {
+  const surface = (x: number, n: number) => 70 + 12 * Math.sin(x / 90) + 9 * Math.cos(n / 60);
+  const tile = (tx: number) => tileOf((i, j) => surface(tx * SIZE + (i - RING) * STEP, (j - RING) * STEP));
+  const alone = createHeightField(DATUM, SIZE);
+  alone.setEnabled(true);
+  alone.add(0, 0, tile(0));
+  const both = createHeightField(DATUM, SIZE);
+  both.setEnabled(true);
+  both.add(0, 0, tile(0));
+  both.add(1, 0, tile(1));
+  for (const [x, n] of [[500.5, 100], [505, 333], [509.9, 20], [-0.5, 100], [-9.5, 250], [250, -4], [507, -5]]) {
+    const near = alone.heightAt(x, -n);
+    assert.ok(near !== 0, `${x},${n} is read from the ring`);
+    if (x >= 500 && n >= 0 && n < 500) assert.ok(Math.abs(near - both.heightAt(x, -n)) < 1e-4, `${x},${n} agrees once the neighbour is loaded`);
+  }
+  assert.equal(alone.heightAt(520, -100), 0, 'past the ring: nothing to read');
+  const out = { x: 0, y: 0, z: 0 };
+  alone.normalAt(505, -100, out);
+  assert.ok(out.y > 0 && Math.abs(Math.hypot(out.x, out.y, out.z) - 1) < 1e-6);
+});

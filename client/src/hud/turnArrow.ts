@@ -7,8 +7,16 @@
 // Positions are world meters: x east, z south. A heading h faces (sin h, cos h) in x, z.
 
 import { ARROW_TAIL, CURVE_SAMPLES, curve, withTail, type LanePoint, type Vec2 } from '../car/turnRoute.ts';
+import { densify, heightsAlong, type Height } from '../scene/lift.ts';
+
+/** The height of a vertex beside the path: a function lifts it onto the road under it, at the level of `near`, the path's own height there. */
+const levelAt = (y: Height, x: number, z: number, near: number): number => (typeof y === 'number' ? y : y(x, z, near));
 
 export type { Vec2 };
+
+/** With Heights on, a path is cut to this many meters between points, so the ribbon bends with the ground. */
+export const LIFT_STEP = 4;
+const prepared = (path: Vec2[], y: Height): Vec2[] => (typeof y === 'number' ? path : densify(path, LIFT_STEP));
 
 export { ARROW_TAIL };
 export const SAMPLES = CURVE_SAMPLES;
@@ -73,16 +81,18 @@ const distancesOf = (path: Vec2[]) => {
 };
 
 /** Each layer as a strip of quads along `path`, appended to `out`. */
-function addRibbon(out: ArrowArrays, path: Vec2[], layers: readonly Layer[], y: number): number[] {
+function addRibbon(out: ArrowArrays, path: Vec2[], layers: readonly Layer[], y: Height): number[] {
   const distances = distancesOf(path);
+  const ys = heightsAlong(path, y);
   for (const layer of layers) {
     const first = out.along.length;
     for (let i = 0; i < path.length; i++) {
       const before = path[Math.max(0, i - 1)], after = path[Math.min(path.length - 1, i + 1)];
       const tx = after.x - before.x, tz = after.z - before.z, length = Math.hypot(tx, tz) || 1;
       const nx = -tz / length * layer.width / 2, nz = tx / length * layer.width / 2; // to the left of travel in x, z
-      vertex(out, path[i].x + nx, y, path[i].z + nz, layer.color, distances[i], layer.core);
-      vertex(out, path[i].x - nx, y, path[i].z - nz, layer.color, distances[i], layer.core);
+      const lx = path[i].x + nx, lz = path[i].z + nz, rx = path[i].x - nx, rz = path[i].z - nz;
+      vertex(out, lx, levelAt(y, lx, lz, ys[i]), lz, layer.color, distances[i], layer.core);
+      vertex(out, rx, levelAt(y, rx, rz, ys[i]), rz, layer.color, distances[i], layer.core);
     }
     for (let i = 0; i < path.length - 1; i++) {
       const k = first + i * 2;
@@ -93,8 +103,9 @@ function addRibbon(out: ArrowArrays, path: Vec2[], layers: readonly Layer[], y: 
 }
 
 /** Each layer as two strips along `path`, from `gap` / 2 to the layer's edge on either side: a ribbon open down the middle. */
-function addBand(out: ArrowArrays, path: Vec2[], layers: readonly Layer[], gap: number, y: number): number[] {
+function addBand(out: ArrowArrays, path: Vec2[], layers: readonly Layer[], gap: number, y: Height): number[] {
   const distances = distancesOf(path);
+  const ys = heightsAlong(path, y);
   for (const layer of layers) {
     for (const side of [1, -1]) {
       const first = out.along.length;
@@ -102,8 +113,9 @@ function addBand(out: ArrowArrays, path: Vec2[], layers: readonly Layer[], gap: 
         const before = path[Math.max(0, i - 1)], after = path[Math.min(path.length - 1, i + 1)];
         const tx = after.x - before.x, tz = after.z - before.z, length = Math.hypot(tx, tz) || 1;
         const nx = -tz / length * side, nz = tx / length * side;
-        vertex(out, path[i].x + nx * layer.width / 2, y, path[i].z + nz * layer.width / 2, layer.color, distances[i], layer.core);
-        vertex(out, path[i].x + nx * gap / 2, y, path[i].z + nz * gap / 2, layer.color, distances[i], layer.core);
+        const ox = path[i].x + nx * layer.width / 2, oz = path[i].z + nz * layer.width / 2, ix = path[i].x + nx * gap / 2, iz = path[i].z + nz * gap / 2;
+        vertex(out, ox, levelAt(y, ox, oz, ys[i]), oz, layer.color, distances[i], layer.core);
+        vertex(out, ix, levelAt(y, ix, iz, ys[i]), iz, layer.color, distances[i], layer.core);
       }
       for (let i = 0; i < path.length - 1; i++) {
         const k = first + i * 2;
@@ -115,12 +127,13 @@ function addBand(out: ArrowArrays, path: Vec2[], layers: readonly Layer[], gap: 
 }
 
 /** A triangle with its base `back` meters behind `end`, `half` wide each side, and its tip `length` ahead, along `heading`. */
-function addTriangle(out: ArrowArrays, end: Vec2, heading: number, y: number, back: number, half: number, length: number, color: readonly number[], along: number): void {
+function addTriangle(out: ArrowArrays, end: Vec2, heading: number, y: Height, near: number, back: number, half: number, length: number, color: readonly number[], along: number): void {
   const h = facing(heading), r = { x: -h.z, z: h.x };
   const bx = end.x - h.x * back, bz = end.z - h.z * back;
-  const k = vertex(out, bx + r.x * half, y, bz + r.z * half, color, along, 0);
-  vertex(out, end.x + h.x * length, y, end.z + h.z * length, color, along, 0);
-  vertex(out, bx - r.x * half, y, bz - r.z * half, color, along, 0);
+  const at = (x: number, z: number) => levelAt(y, x, z, near);
+  const k = vertex(out, bx + r.x * half, at(bx + r.x * half, bz + r.z * half), bz + r.z * half, color, along, 0);
+  vertex(out, end.x + h.x * length, at(end.x + h.x * length, end.z + h.z * length), end.z + h.z * length, color, along, 0);
+  vertex(out, bx - r.x * half, at(bx - r.x * half, bz - r.z * half), bz - r.z * half, color, along, 0);
   out.indices.push(k, k + 1, k + 2);
 }
 
@@ -129,14 +142,16 @@ function addTriangle(out: ArrowArrays, end: Vec2, heading: number, y: number, ba
  * one geometry, one draw call. `heading` is the exit's, which the head points along. `color` tints the halo, body and
  * head; the core stays white.
  */
-export function buildArrowArrays(path: Vec2[], heading: number, y = 0, color: RGB = VIOLET): ArrowArrays {
+export function buildArrowArrays(arrowPath: Vec2[], heading: number, y: Height = 0, color: RGB = VIOLET): ArrowArrays {
   const out = empty();
   const layers = layersOf(color);
+  const path = prepared(arrowPath, y);
   const distances = addRibbon(out, path, layers, y);
+  const headY = heightsAlong(path, y)[path.length - 1];
   // The head: base on the path's last point, pointing along the exit. The halo is wider and starts a little behind.
   const end = path[path.length - 1], total = distances[distances.length - 1];
-  addTriangle(out, end, heading, y, HEAD.halo, HEAD.width / 2 + HEAD.halo, HEAD.length + HEAD.halo, layers[0].color, total);
-  addTriangle(out, end, heading, y, 0, HEAD.width / 2, HEAD.length, layers[1].color, total);
+  addTriangle(out, end, heading, y, headY, HEAD.halo, HEAD.width / 2 + HEAD.halo, HEAD.length + HEAD.halo, layers[0].color, total);
+  addTriangle(out, end, heading, y, headY, 0, HEAD.width / 2, HEAD.length, layers[1].color, total);
   return out;
 }
 
@@ -144,13 +159,21 @@ export function buildArrowArrays(path: Vec2[], heading: number, y = 0, color: RG
  * The cyan rim around a violet arrow on the route: a 3.6 m ribbon open over violet's 1.2 m body, and around the head a
  * frame from violet's solid head out to a triangle `RIM_HEAD.grow` larger on every side (its two slanted sides).
  */
-export function buildRimArrays(path: Vec2[], heading: number, y = 0): ArrowArrays {
+export function buildRimArrays(rimPath: Vec2[], heading: number, height: Height = 0): ArrowArrays {
   const out = empty();
-  const distances = addBand(out, path, RIM_LAYERS, RIM_GAP, y);
+  const path = prepared(rimPath, height);
+  const distances = addBand(out, path, RIM_LAYERS, RIM_GAP, height);
+  const near = heightsAlong(path, height)[path.length - 1];
   const end = path[path.length - 1], along = distances[distances.length - 1], color = RIM_LAYERS[0].color;
   const h = facing(heading), r = { x: -h.z, z: h.x }, g = RIM_HEAD.grow;
-  const corner = (back: number, side: number) => vertex(out, end.x - h.x * back + r.x * side, y, end.z - h.z * back + r.z * side, color, along, 0);
-  const tip = (length: number) => vertex(out, end.x + h.x * length, y, end.z + h.z * length, color, along, 0);
+  const corner = (back: number, side: number) => {
+    const x = end.x - h.x * back + r.x * side, z = end.z - h.z * back + r.z * side;
+    return vertex(out, x, levelAt(height, x, z, near), z, color, along, 0);
+  };
+  const tip = (length: number) => {
+    const x = end.x + h.x * length, z = end.z + h.z * length;
+    return vertex(out, x, levelAt(height, x, z, near), z, color, along, 0);
+  };
   const oL = corner(g, HEAD.width / 2 + g), oT = tip(HEAD.length + g), oR = corner(g, -(HEAD.width / 2 + g));
   const iL = corner(0, HEAD.width / 2), iT = tip(HEAD.length), iR = corner(0, -HEAD.width / 2);
   out.indices.push(oL, oT, iL, iL, oT, iT, oT, oR, iT, iT, oR, iR);
@@ -158,9 +181,9 @@ export function buildRimArrays(path: Vec2[], heading: number, y = 0): ArrowArray
 }
 
 /** Ribbons with no head along several separate pieces, as one set of arrays. Each piece counts its own meters. */
-export function buildRibbonArrays(paths: Vec2[][], layers: readonly Layer[], y = 0): ArrowArrays {
+export function buildRibbonArrays(paths: Vec2[][], layers: readonly Layer[], y: Height = 0): ArrowArrays {
   const out = empty();
-  for (const path of paths) if (path.length > 1) addRibbon(out, path, layers, y);
+  for (const path of paths) if (path.length > 1) addRibbon(out, prepared(path, y), layers, y);
   return out;
 }
 

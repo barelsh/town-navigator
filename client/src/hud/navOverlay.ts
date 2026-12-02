@@ -10,6 +10,7 @@ import { ROAD_LINE_Y } from '../town/roads.ts';
 import type { RoadGraph } from '../town/roadGraph.ts';
 import { lineSpans, ringPath, turnArrays, upcomingTurns, LINE_AHEAD, type NavTurn, type OnRoute } from '../nav/navTurns.ts';
 import type { WorldRoute } from '../nav/routeProgress.ts';
+import type { Height } from '../scene/lift.ts';
 import { createGlowMesh, toGeometry, type GlowMaterial } from './glowRibbon.ts';
 import { ARROW_Y } from './turnIntent.ts';
 import { buildRibbonArrays, LINE_LAYERS } from './turnArrow.ts';
@@ -19,13 +20,16 @@ const LINE_REBUILD = 25; // m along the route between line rebuilds
 const RING_RADIUS = 1.5; // m: the 3 m ring at the destination
 
 export interface NavOverlay {
+  /** Rebuilds the line and arrows on the next update, when the ground under them changed (Heights on or off). */
+  invalidate(): void;
   /** The next 2 arrowed junctions ahead of `along`. Cached per route and graph. */
   turnsAhead(route: WorldRoute, along: number, graph: RoadGraph): NavTurn[];
   /** Draws the route (null: clears it). `onRoute` is the junction where the driver's queued turn is the route's. */
   update(route: WorldRoute | null, along: number, graph: RoadGraph, onRoute: OnRoute | null): void;
 }
 
-export function createNavOverlay(scene: THREE.Scene, material: GlowMaterial): NavOverlay {
+/** `height(offset)` is where the overlay sits: a flat y, or a function that lifts it onto the road (TN-51). */
+export function createNavOverlay(scene: THREE.Scene, material: GlowMaterial, height: (offset: number) => Height = offset => offset): NavOverlay {
   const line = createGlowMesh(material, 'navLine', 9);
   const arrows = createGlowMesh(material, 'navArrows', 10);
   scene.add(line, arrows);
@@ -67,6 +71,10 @@ export function createNavOverlay(scene: THREE.Scene, material: GlowMaterial): Na
 
   return {
     turnsAhead,
+    invalidate() {
+      arrowKey = lineKey = '';
+      lineAlong = -Infinity;
+    },
     update(route, along, graph, onRoute) {
       if (!route) { clear(); return; }
       const turns = turnsAhead(route, along, graph);
@@ -75,7 +83,7 @@ export function createNavOverlay(scene: THREE.Scene, material: GlowMaterial): Na
       const aKey = `${idOf(route)}|${idOf(graph)}|${zones}|${onRoute ? `${idOf(onRoute.zone)}:${idOf(onRoute.path)}` : ''}`;
       if (aKey !== arrowKey) {
         arrowKey = aKey;
-        replace(arrows, turns.length ? toGeometry(turnArrays(turns, onRoute, ARROW_Y)) : null);
+        replace(arrows, turns.length ? toGeometry(turnArrays(turns, onRoute, height(ARROW_Y))) : null);
       }
 
       const lKey = `${idOf(route)}|${idOf(graph)}|${zones}`;
@@ -85,7 +93,7 @@ export function createNavOverlay(scene: THREE.Scene, material: GlowMaterial): Na
         lineAlong = along;
         const pieces = lineSpans(route, along, LINE_AHEAD, turns.map(t => t.zone));
         if (along + LINE_AHEAD >= route.cum[route.cum.length - 1]) pieces.push(ringPath(route.destination, RING_RADIUS));
-        replace(line, pieces.length ? toGeometry(buildRibbonArrays(pieces, LINE_LAYERS, LINE_Y)) : null);
+        replace(line, pieces.length ? toGeometry(buildRibbonArrays(pieces, LINE_LAYERS, height(LINE_Y))) : null);
       }
     },
   };

@@ -25,6 +25,12 @@ export interface TownTiles {
   /** The 3 x 3 around the car's tile (cached), or around a point. */
   obstaclesNear(point?: XZ): Obstacle[];
   segmentsNear(point?: XZ): StreetSegment[];
+  /**
+   * The drivable or ground height at a point, meters above the town's lowest ground (TN-51). With `nearY` the deck of a
+   * bridge or tunnel under the point counts too, and the level closest to `nearY` wins, so a car on a bridge stays on it
+   * and a car under it stays below. Without `nearY`, the ground. 0 when Heights is off.
+   */
+  surfaceAt(x: number, z: number, nearY?: number): number;
   /** Road graph over the 3 x 3 around the car's tile. Built on first use, cached until the tiles change. */
   roadGraphNear(): RoadGraph;
   setAppearance(appearance: Appearance): void;
@@ -71,6 +77,7 @@ export function createWholeTown(
     ensureLoaded: () => Promise.resolve(),
     obstaclesNear: () => chunk.obstacles,
     segmentsNear: () => chunk.segments,
+    surfaceAt: () => 0, // no heights in whole-town mode
     roadGraphNear: () => (graph ??= createRoadGraph(chunk.segments, [])), // no junctions: no zones
     setAppearance: a => chunk.setAppearance(a),
     setGround: g => chunk.setGround(g),
@@ -86,7 +93,7 @@ export function createWholeTown(
 // ---------------------------------------------------------------------------------------------
 // Tile streaming.
 
-interface Nearby { obstacles: Obstacle[]; segments: StreetSegment[]; junctions: WorldJunction[] }
+interface Nearby { obstacles: Obstacle[]; segments: StreetSegment[]; junctions: WorldJunction[]; graded: StreetSegment[] }
 
 interface Entry extends TileKey {
   key: string;
@@ -128,7 +135,7 @@ export function createTileManager(
   const occluders: THREE.Mesh[] = [];
   const manager: TownTiles = {
     index, pickTargets, occluders, tallestBuilding: 0,
-    update, ensureLoaded, obstaclesNear, segmentsNear, roadGraphNear, onChange,
+    update, ensureLoaded, obstaclesNear, segmentsNear, surfaceAt, roadGraphNear, onChange,
     setAppearance(next) {
       appearance = next;
       for (const entry of entries.values()) entry.chunk?.setAppearance(next);
@@ -332,16 +339,18 @@ export function createTileManager(
 
   function join(center: TileKey): Nearby {
     const chunks = around(center).map(e => e.chunk!);
+    const segments = chunks.flatMap(c => c.segments);
     return {
       obstacles: chunks.flatMap(c => c.obstacles),
-      segments: chunks.flatMap(c => c.segments),
+      segments,
       junctions: chunks.flatMap(c => c.junctions),
+      graded: segments.filter(s => s.ya !== undefined), // bridge and tunnel decks, a few hundred at most
     };
   }
 
   function nearbyOf(point?: XZ): Nearby {
     if (point) return join(tileAt(point));
-    if (!car) return { obstacles: [], segments: [], junctions: [] };
+    if (!car) return { obstacles: [], segments: [], junctions: [], graded: [] };
     return (nearby ??= join(car));
   }
 
@@ -359,6 +368,21 @@ export function createTileManager(
 
   function segmentsNear(point?: XZ): StreetSegment[] {
     return nearbyOf(point).segments;
+  }
+
+  function surfaceAt(x: number, z: number, nearY?: number): number {
+    const ground = kit.ground.heightAt(x, z);
+    if (nearY === undefined || !kit.ground.enabled) return ground;
+    let best = ground;
+    for (const s of nearbyOf().graded) {
+      const dx = s.bx - s.ax, dz = s.bz - s.az, length2 = dx * dx + dz * dz;
+      if (length2 === 0) continue;
+      const t = Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / length2));
+      if (Math.hypot(x - (s.ax + t * dx), z - (s.az + t * dz)) > s.halfWidth) continue;
+      const y = s.ya! + (s.yb! - s.ya!) * t;
+      if (Math.abs(y - nearY) < Math.abs(best - nearY)) best = y;
+    }
+    return best;
   }
 
   return manager;

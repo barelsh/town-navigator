@@ -29,7 +29,7 @@ export function createLabelKit(renderer: THREE.WebGLRenderer): LabelKit {
 
 export interface StreetLabels {
   /** Records labels along one road, spaced out and skipping nearby repeats of the name. */
-  add(name: string, points: Point2[], length: number, roadWidth: number): void;
+  add(name: string, points: Point2[], length: number, roadWidth: number, heightAt?: (x: number, z: number) => number): void;
   setHeight(y: number): void;
   /** Draws the recorded names onto atlases and builds the label meshes. Call once, after every add. */
   finish(): void;
@@ -44,6 +44,8 @@ interface Placement {
   x: number; z: number;
   dirX: number; dirZ: number;
   length: number; height: number;
+  /** Heights of the road under a corner, with Heights on (TN-51). Flat at 0 without it. */
+  heightAt?: (x: number, z: number) => number;
   flipped: boolean;
   page: number;  // which atlas it uses, set by finish
   slot: number;  // its index among that atlas's labels
@@ -68,9 +70,10 @@ function writeCorners(positions: Float32Array, slot: number, l: Placement, flipp
     const [a, b] = CORNERS[c];
     const along = s * a * l.length, across = s * b * l.height;
     const k = (slot * 4 + c) * 3;
-    positions[k] = l.x + l.dirX * along - l.dirZ * across;
-    positions[k + 1] = 0; // the group's y is set by setHeight
-    positions[k + 2] = l.z + l.dirZ * along + l.dirX * across;
+    const x = l.x + l.dirX * along - l.dirZ * across, z = l.z + l.dirZ * along + l.dirX * across;
+    positions[k] = x;
+    positions[k + 1] = l.heightAt ? l.heightAt(x, z) : 0; // the group's y (setHeight) lifts it off the road
+    positions[k + 2] = z;
   }
 }
 
@@ -123,7 +126,7 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
   };
 
   return {
-    add(name, points, length, roadWidth) {
+    add(name, points, length, roadWidth, heightAt) {
       const count = Math.max(1, Math.floor(length / LABEL_SPACING));
       const placed = placedLabels.get(name) ?? [];
       placedLabels.set(name, placed);
@@ -150,7 +153,7 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
 
         placements.push({
           name, x, z, dirX: (bx - ax) / chord, dirZ: (bz - az) / chord,
-          length: textLength, height: textHeight, flipped: false, page: 0, slot: 0,
+          length: textLength, height: textHeight, heightAt, flipped: false, page: 0, slot: 0,
         });
       }
     },
