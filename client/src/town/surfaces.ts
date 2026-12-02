@@ -3,7 +3,9 @@ import type { MultiPolygon, Polygon } from 'geojson';
 import type { SurfaceKind, TownFeature } from '@town-navigator/shared';
 import { addGroundPatches, DETAIL_GRAY, GROUND_TILE, surfaceDetailTexture } from '../scene/groundTextures.ts';
 import { ringPoints } from './geometry.ts';
-import { SURFACE_STYLES, SURFACE_Y, surfaceOrder } from './surfaceStyles.ts';
+import type { HeightField } from '../scene/heightField.ts';
+import { drapeTriangles } from './drape.ts';
+import { offsetGroundLayer, SURFACE_STYLES, SURFACE_Y, surfaceOrder } from './surfaceStyles.ts';
 
 type Family = 'natural' | 'paved';
 
@@ -29,7 +31,7 @@ export function createSurfaceKit(anisotropy: number): SurfaceKit {
       depthWrite: false, // ground layers are ordered by renderOrder, never by depth
     });
     if (family === 'natural') addGroundPatches(material, 0.08);
-    return material;
+    return offsetGroundLayer(material);
   };
   const materials = { natural: make('natural'), paved: make('paved') };
   return { material: family => materials[family] };
@@ -60,10 +62,12 @@ export function pushPolygons(geometry: Polygon | MultiPolygon, out: number[]): v
 interface Bucket { rank: number; family: Family; position: number[]; normal: number[]; color: number[]; uv: number[] }
 
 /**
- * Builds a chunk's surface areas flat at SURFACE_Y: one mesh per (rank, family) the features use,
- * with vertex colors and UVs in world meters. Unknown kinds, and water (TN-43), are skipped.
+ * Builds a chunk's surface areas: one mesh per (rank, family) the features use, with vertex colors and UVs in
+ * world meters. Flat at SURFACE_Y, or, with Heights on (`field.enabled`), cut along the terrain's cells and laid on it.
+ * Unknown kinds, and water (TN-43), are skipped.
  */
-export function addSurfaces(parent: THREE.Object3D, features: TownFeature[], kit: SurfaceKit): SurfaceMeshes {
+export function addSurfaces(parent: THREE.Object3D, features: TownFeature[], kit: SurfaceKit, field?: HeightField): SurfaceMeshes {
+  const draped = field?.enabled === true;
   const buckets = new Map<string, Bucket>();
   const color = new THREE.Color();
   for (const feature of features) {
@@ -77,7 +81,20 @@ export function addSurfaces(parent: THREE.Object3D, features: TownFeature[], kit
     const bucket = buckets.get(key) ?? { rank: style.rank, family: style.family, position: [], normal: [], color: [], uv: [] };
     buckets.set(key, bucket);
     color.setHex(style.color).multiplyScalar(1 / DETAIL_AVERAGE);
-    eachTriangleVertex({ type: 'MultiPolygon', coordinates: polygons }, (x, north) => {
+    const multi: MultiPolygon = { type: 'MultiPolygon', coordinates: polygons };
+    if (draped) {
+      const flat: number[] = [];
+      pushPolygons(multi, flat);
+      const { position, normal } = drapeTriangles(flat, field);
+      for (let i = 0; i < position.length; i += 3) {
+        bucket.position.push(position[i], position[i + 1], position[i + 2]);
+        bucket.normal.push(normal[i], normal[i + 1], normal[i + 2]);
+        bucket.color.push(color.r, color.g, color.b);
+        bucket.uv.push(position[i] / GROUND_TILE, -position[i + 2] / GROUND_TILE);
+      }
+      continue;
+    }
+    eachTriangleVertex(multi, (x, north) => {
       bucket.position.push(x, SURFACE_Y, -north);
       bucket.normal.push(0, 1, 0);
       bucket.color.push(color.r, color.g, color.b);

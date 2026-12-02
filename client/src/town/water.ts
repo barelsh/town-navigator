@@ -5,7 +5,9 @@ import { addGroundPatches, GROUND_TILE, surfaceDetailTexture } from '../scene/gr
 import type { Point2 } from './geometry.ts';
 import { addDisc, addQuad, flatMesh } from './roads.ts';
 import { pushPolygons } from './surfaces.ts';
-import { SURFACE_STYLES, SURFACE_Y, surfaceOrder } from './surfaceStyles.ts';
+import type { HeightField } from '../scene/heightField.ts';
+import { drapeTriangles } from './drape.ts';
+import { offsetGroundLayer, SURFACE_STYLES, SURFACE_Y, surfaceOrder } from './surfaceStyles.ts';
 
 const WATERWAY_WIDTHS: Record<string, number> = { river: 8, canal: 4, stream: 3, drain: 1.5, ditch: 1.2 };
 const BANK_WIDTH = 2.5;  // meters of vegetation past the water's edge, per side
@@ -52,15 +54,15 @@ export function createWaterKit(anisotropy: number): WaterKit {
           diffuseColor.rgb *= 1.0 + ripple * 0.06;`);
     };
     material.customProgramCacheKey = () => 'water-shimmer';
-    return material;
+    return offsetGroundLayer(material);
   };
-  const bank = new THREE.MeshLambertMaterial({ color: BANK_COLOR, map: surfaceDetailTexture('natural', anisotropy), depthWrite: false });
+  const bank = offsetGroundLayer(new THREE.MeshLambertMaterial({ color: BANK_COLOR, map: surfaceDetailTexture('natural', anisotropy), depthWrite: false }));
   addGroundPatches(bank, 0.1, 25); // a patchy reed line
   return {
     water: water(SURFACE_STYLES.water.color),
     pool: water(SURFACE_STYLES.pool.color),
     bank,
-    shore: new THREE.MeshLambertMaterial({ color: SHORE_COLOR, depthWrite: false }),
+    shore: offsetGroundLayer(new THREE.MeshLambertMaterial({ color: SHORE_COLOR, depthWrite: false })),
     tick(seconds) { time.value = seconds; },
   };
 }
@@ -89,9 +91,11 @@ const onBorder = (a: Position, b: Position) =>
 /**
  * Builds a chunk's water: lakes, ponds and pools from `@surface` water and pool areas (a lake also
  * gets a shore band), and every drawn waterway as a ribbon of water over a wider green bank band.
- * At most 4 meshes: banks, shore, water, pool. All are ground layers at SURFACE_Y in TN-42's draw order.
+ * At most 4 meshes: banks, shore, water, pool. All are ground layers in TN-42's draw order: flat at SURFACE_Y,
+ * or, with Heights on (`field.enabled`), cut along the terrain's cells and laid on it.
  */
-export function addWater(parent: THREE.Object3D, features: TownFeature[], kit: WaterKit): ChunkWater {
+export function addWater(parent: THREE.Object3D, features: TownFeature[], kit: WaterKit, field?: HeightField): ChunkWater {
+  const draped = field?.enabled === true;
   const parts = { bank: [] as number[], shore: [] as number[], water: [] as number[], pool: [] as number[] };
   for (const f of features) {
     const kind = f.properties['@surface'];
@@ -121,10 +125,19 @@ export function addWater(parent: THREE.Object3D, features: TownFeature[], kit: W
   } as const;
   const meshes: THREE.Mesh[] = [];
   for (const part of ['bank', 'shore', 'water', 'pool'] as const) {
-    const positions = parts[part];
-    if (!positions.length) continue;
-    const mesh = flatMesh(positions, kit[part]);
-    mesh.position.y = SURFACE_Y;
+    if (!parts[part].length) continue;
+    let positions = parts[part], mesh: THREE.Mesh;
+    if (draped) {
+      const laid = drapeTriangles(positions, field);
+      positions = laid.position;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(laid.position, 3));
+      geometry.setAttribute('normal', new THREE.Float32BufferAttribute(laid.normal, 3));
+      mesh = new THREE.Mesh(geometry, kit[part]); // heights are in the positions
+    } else {
+      mesh = flatMesh(positions, kit[part]);
+      mesh.position.y = SURFACE_Y;
+    }
     mesh.renderOrder = order[part];
     mesh.receiveShadow = true;
     if (part === 'bank') { // world UVs for the detail texture

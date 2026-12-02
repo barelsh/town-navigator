@@ -1,4 +1,5 @@
 import type { SurfaceKind } from '@town-navigator/shared';
+import type * as THREE from 'three';
 
 export type SurfaceFamily = 'natural' | 'paved' | 'water';
 export interface SurfaceStyle { color: number; rank: number; family: SurfaceFamily }
@@ -27,3 +28,15 @@ export const SURFACE_STYLES: Record<SurfaceKind, SurfaceStyle> = {
   water: { color: 0x3f86b5, rank: 6, family: 'water' }, // drawn by TN-43
   pool: { color: 0x4fc3e0, rank: 7, family: 'water' },
 };
+
+/**
+ * Ground layers pull toward the camera in the depth test, so a layer draped on the terrain wins against the terrain
+ * under it. They don't write depth, so the pull only matters against what is already there. No visible effect when flat.
+ */
+export const GROUND_POLYGON_OFFSET = { factor: -2, units: -4 };
+export function offsetGroundLayer<T extends THREE.Material>(material: T): T {
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = GROUND_POLYGON_OFFSET.factor;
+  material.polygonOffsetUnits = GROUND_POLYGON_OFFSET.units;
+  return material;
+}

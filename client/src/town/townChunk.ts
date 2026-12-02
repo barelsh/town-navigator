@@ -85,8 +85,8 @@ export function buildChunk(
   const roads = addRoads(group, features, kit);
   const groundDetail = new THREE.Group(); // the surfaces, water, trees and playsets
   group.add(groundDetail);
-  const surfaces = addSurfaces(groundDetail, features, kit.surfaces);
-  const water = addWater(groundDetail, features, kit.water);
+  const surfaces = addSurfaces(groundDetail, features, kit.surfaces, kit.ground);
+  const water = addWater(groundDetail, features, kit.water, kit.ground);
   const trees = addTrees(groundDetail, plantTrees(features, roads.segments, buildings.obstacles), kit.trees);
   const playsets = addPlaysets(groundDetail, placePlaysets(features), kit.playsets);
   groundDetail.visible = ground === 'detailed';

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GROUND_ORDER } from '../town/surfaceStyles.ts';
 import { addGroundPatches, earthDetailTexture, GROUND_TILE } from './groundTextures.ts';
-import { CELLS, POSTS, RING, STEP, type HeightField } from './heightField.ts';
+import { CELLS, POSTS, postNormal, RING, STEP, type HeightField } from './heightField.ts';
 
 /** The terrain draws right after the flat earth plane and before every other ground layer. */
 export const TERRAIN_ORDER = GROUND_ORDER + 1;
@@ -32,8 +32,7 @@ export function buildTerrain(
       const k = (j + RING) * POSTS + (i + RING); // skip the ring
       const v = j * side + i;
       positions.set([x, h[k], -north], v * 3);
-      const dx = (h[k + 1] - h[k - 1]) / (2 * STEP), dn = (h[k + POSTS] - h[k - POSTS]) / (2 * STEP);
-      normal.set(-dx, 1, dn).normalize(); // z = -north flips the north slope
+      postNormal(h, k, normal);
       normals.set([normal.x, normal.y, normal.z], v * 3);
       uvs.set([x / GROUND_TILE, north / GROUND_TILE], v * 2);
     }
