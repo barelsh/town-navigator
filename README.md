@@ -36,6 +36,7 @@ data/         input files and scripts
 - `npm install` - install everything
 - `npm run normalize -- raw_min_tidhar2.geojson` - generate the town file the app loads
 - `npm run normalize -- raw_rosh_haayin.osm.json rosh_haayin` - normalize a raw OSM export; the optional second argument sets the town id of the output
+- `npm run dem -- rosh_haayin` - download the ground elevation tiles (FABDEM) the town needs into `data/dem/`, about 28 MB for Rosh HaAyin. Run it before `npm run tile` to give the tiles heights; files already there are skipped
 - `npm run tile -- rosh_haayin` - split a normalized town into 500 m tiles for streaming. An optional second argument sets the tile size in meters
 - `npm run dev` - run server and client with auto-reload, open http://localhost:5173
 - `npm run build` then `npm start` - run the built app, open http://localhost:3000
@@ -140,9 +141,14 @@ files:
 
 scripts:
 - normalize_coordinates.js - adjusts the lat-lon coordinates of raw.geojson entities into town_meters.geojson. Run with `npm run normalize`, or `npm run normalize -- other.geojson` to use a different raw file in the data dir, which writes town_meters_other.geojson. An input with an `elements` array is raw OSM JSON: it is converted with osmtogeojson, and a trailing `.osm` is dropped from the name (`other.osm.json` writes town_meters_other.geojson). An optional second argument sets the town id: `npm run normalize -- raw_rosh_haayin.osm.json rosh_haayin` writes town_meters_rosh_haayin.geojson.
-- tile_town.js - splits a normalized town into tiles. Run with `npm run tile -- <town>` (e.g. `rosh_haayin` reads town_meters_rosh_haayin.geojson), or `npm run tile -- <town> 1000` for a different tile size in meters.
+- dem/ - ground elevation tiles downloaded by `npm run dem` (gitignored), e.g. N32E034_FABDEM_V1-2.tif.
+- tile_town.js - splits a normalized town into tiles. Run with `npm run tile -- <town>` (e.g. `rosh_haayin` reads town_meters_rosh_haayin.geojson), or `npm run tile -- <town> 1000` for a different tile size in meters. When the town's DEM is in `data/dem/`, every cell of the tile grid gets a tile (empty ones too, so the ground has no holes) and each tile gets `heights`; otherwise the tiles have no heights and it prints `No heights: run npm run dem -- <town>`.
+- fetch_dem.js - `npm run dem -- <town>`: lists the 1° cells within 1 km of the town's bbox and pulls each one's .tif out of FABDEM's 10° zip (1.6 GB) with HTTP range requests, so only the needed files are downloaded.
+- dem.js - reads the GeoTIFFs and samples them with Catmull-Rom bicubic across file seams. Each tile's `heights` is a 10 m grid of 53 × 53 posts (the tile's 51 × 51 plus a 1-post ring for edge normals), as Int16 centimeters above an integer `base`, base64-encoded (about 7.5 KB per tile). Neighbouring tiles hold identical values for the posts they share. The index gets `heights` (source, step, min, max) and each tile entry `minHeight` / `maxHeight`, in meters above sea level.
 
-pipeline: `raw_<town>.osm.json` (or `.geojson`) -> `npm run normalize` -> `town_meters_<town>.geojson` -> `npm run tile` -> `tiles/<town>/`
+pipeline: `raw_<town>.osm.json` (or `.geojson`) -> `npm run normalize` -> `town_meters_<town>.geojson` -> (`npm run dem`) -> `npm run tile` -> `tiles/<town>/`
+
+elevation source: [FABDEM V1-2](https://data.bris.ac.uk/data/dataset/s5hqmjcdj8yo2ibzi9b4ew3sn) (Hawker et al. 2022, University of Bristol, released January 2023), Copernicus GLO-30 with buildings and forests removed, 1 arc-second (about 30 m). Licensed CC BY-NC-SA 4.0: free for non-commercial use with attribution, so the app must not be used commercially with these heights. Check the license on the dataset page before a release.
 
 export (manual): in https://overpass-turbo.eu/ run
 

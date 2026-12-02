@@ -85,7 +85,25 @@ export interface TileEntry {
   surfaces?: number;
   water?: number;
   trees?: number;
+  /** Lowest and highest ground inside the tile, meters above sea level. Only when the town has heights (TN-48). */
+  minHeight?: number;
+  maxHeight?: number;
   bytes: number;
+}
+
+/**
+ * A tile's ground heights: (posts × posts) samples every `step` meters, starting one step south-west of
+ * the tile's corner, so there is a 1-post ring around the tile for edge normals. A 500 m tile has 53.
+ * Neighbouring tiles hold identical values for the posts they share.
+ */
+export interface TileHeights {
+  step: number;
+  posts: number;
+  /** Meters above sea level that `cm` counts from. */
+  base: number;
+  /** Base64 of Int16 little-endian centimeters above `base`, rows from south to north, each row west to east.
+   *  Decode a post as (base * 100 + cm) / 100, so shared posts come out identical in both tiles. */
+  cm: string;
 }
 
 /** data/tiles/<town>/<town>_index.json: the town's grid and the tiles that have content. */
@@ -97,6 +115,8 @@ export interface TileIndex {
   bbox: TownBounds;
   tileSize: number;
   grid: { minTx: number; maxTx: number; minTy: number; maxTy: number };
+  /** Present when the tiles carry heights (TN-48): the DEM and the town's ground range above sea level. */
+  heights?: { source: string; step: number; min: number; max: number };
   tiles: TileEntry[];
 }
 
@@ -105,6 +125,8 @@ export interface TownTile extends Town {
   tile: { tx: number; ty: number; size: number; bounds: TownBounds };
   /** Missing in tiles written before TN-33. */
   junctions?: Junction[];
+  /** Missing in tiles written before TN-48, or when the DEM wasn't fetched. */
+  heights?: TileHeights;
 }
 
 export interface ApiError {

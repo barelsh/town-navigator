@@ -14,12 +14,18 @@
 // branch. Nodes are matched by OSM node id (`osm.nodes`) when the town has
 // them, otherwise by coordinates. The backend-only OSM data (`osm` on features,
 // tagged-node Points) is not written to tiles.
+//
+// When npm run dem has fetched the town's DEM into data/dem/, every grid cell
+// gets a tile (empty ones too, so the ground has no holes) and each tile gets
+// `heights`: a 10 m grid of ground heights with a 1-post ring around it (see
+// dem.js). The index gets the town's range and each tile's min and max.
 
 const fs = require('fs');
 const path = require('path');
 const { DRIVABLE_HIGHWAYS, onewayOf, nodeDegrees } = require('./roadRules.js');
 const { clipPolygon, boundsOf } = require('./clip.js');
 const { isTreePoint } = require('./surfaceRules.js');
+const { DEM_MARGIN, SOURCE: DEM_SOURCE, STEP: DEM_STEP, openTownDem, bakeHeights, encodeHeights, innerRange } = require('./dem.js');
 
 const DATA_DIR = path.join(__dirname, '..');
 const TILES_DIR = path.join(DATA_DIR, 'tiles');
@@ -287,6 +293,22 @@ function main() {
     (tiles.get(id).junctions ??= []).push(junction);
   }
 
+  // Ground heights from the DEM fetched by npm run dem: every grid cell gets a tile, so the ground has no holes.
+  const { dem, missing } = openTownDem(source.origin, source.bbox, DEM_MARGIN);
+  if (dem) {
+    const present = [...tiles.values()];
+    const [minTx, maxTx] = [Math.min(...present.map((t) => t.tx)), Math.max(...present.map((t) => t.tx))];
+    const [minTy, maxTy] = [Math.min(...present.map((t) => t.ty)), Math.max(...present.map((t) => t.ty))];
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      for (let ty = minTy; ty <= maxTy; ty++) if (!tiles.has(`${tx},${ty}`)) tiles.set(`${tx},${ty}`, { tx, ty, features: [] });
+    }
+    for (const tile of tiles.values()) {
+      const { posts, values } = bakeHeights(dem, source.origin, [tile.tx * size, tile.ty * size], size);
+      tile.heights = encodeHeights(posts, values);
+      tile.range = innerRange(posts, values);
+    }
+  }
+
   const outDir = path.join(TILES_DIR, town);
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
@@ -308,6 +330,7 @@ function main() {
       },
       features: tile.features,
       junctions: tile.junctions ?? [],
+      ...(tile.heights ? { heights: tile.heights } : {}),
     })}\n`;
     fs.writeFileSync(path.join(outDir, `${name}.geojson`), body);
     const count = { buildings: 0, roads: 0, other: 0, surfaces: 0, water: 0, trees: 0 };
@@ -318,6 +341,7 @@ function main() {
       file: `${name}.geojson`,
       ...count,
       junctions: tile.junctions?.length ?? 0,
+      ...(tile.range ? { minHeight: round(tile.range.min), maxHeight: round(tile.range.max) } : {}),
       bytes: Buffer.byteLength(body),
     });
   }
@@ -327,6 +351,12 @@ function main() {
     maxTx: Math.max(...entries.map((t) => t.tx)),
     minTy: Math.min(...entries.map((t) => t.ty)),
     maxTy: Math.max(...entries.map((t) => t.ty)),
+  };
+  const heightsSummary = dem && {
+    source: DEM_SOURCE,
+    step: DEM_STEP,
+    min: round(Math.min(...index.map((t) => t.minHeight))),
+    max: round(Math.max(...index.map((t) => t.maxHeight))),
   };
   fs.writeFileSync(
     path.join(outDir, `${town}_index.json`),
@@ -338,6 +368,7 @@ function main() {
       bbox: source.bbox,
       tileSize: size,
       grid,
+      ...(dem ? { heights: heightsSummary } : {}),
       tiles: index,
     }, null, 2)}\n`,
   );
@@ -356,6 +387,11 @@ function main() {
   if (hasNodeIds) {
     const byCoords = countKinds(buildJunctions(source, { useIds: false }));
     console.log(`  coordinate matching would find ${byCoords.junctions} (dead ends: ${byCoords.deadEnds})`);
+  }
+  if (dem) {
+    console.log(`Heights: ${DEM_SOURCE}, ${DEM_STEP} m posts, ${heightsSummary.min.toFixed(1)} to ${heightsSummary.max.toFixed(1)} m`);
+  } else {
+    console.log(`No heights: run npm run dem -- ${town} (missing ${missing.map((file) => path.basename(file)).join(', ')})`);
   }
   console.log(`Largest tile: ${Math.round(max('bytes').bytes / 1024)} KB (${label(max('bytes'))})`);
   if (stats.multiPart) console.log(`Warning: ${stats.multiPart} multi-part features were placed by their first part.`);
