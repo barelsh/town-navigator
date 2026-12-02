@@ -30,6 +30,7 @@ export interface Settings {
   vehicle?: string;
   appearance?: Appearance;
   ground?: GroundDetail;
+  heights?: boolean;
   monitoring?: boolean;
   roadLock?: boolean;
   towns: Record<string, TownSettings | undefined>;
@@ -70,6 +71,11 @@ export function appearanceOf(settings: Settings): Appearance {
 /** The saved ground; unknown or missing values give Detailed. */
 export function groundOf(settings: Settings): GroundDetail {
   return settings.ground === 'plain' ? 'plain' : 'detailed';
+}
+
+/** Whether Heights (terrain) is saved as on; missing means off. */
+export function heightsOf(settings: Settings): boolean {
+  return settings.heights === true;
 }
 
 /** Whether the performance panel is saved as on; missing means off. */

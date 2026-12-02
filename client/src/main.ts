@@ -7,7 +7,7 @@ import { createCarModel } from './car/carModel.ts';
 import { createRoadLock, type LockSnapshot } from './car/roadLock.ts';
 import { createDebugLog } from './debug/debugLog.ts';
 import { chaseOffset } from './car/vehicles.ts';
-import { APPEARANCE_SHORTCUT, DEFAULT_TOWN, GROUND_SHORTCUT, MONITORING_SHORTCUT, ROAD_LOCK_SHORTCUT, TOWN_LOAD_MODE } from './config.ts';
+import { APPEARANCE_SHORTCUT, DEFAULT_TOWN, GROUND_SHORTCUT, HEIGHTS_SHORTCUT, MONITORING_SHORTCUT, ROAD_LOCK_SHORTCUT, TOWN_LOAD_MODE } from './config.ts';
 import { createBuildingTooltip } from './hud/buildingTooltip.ts';
 import { createCompass } from './hud/compass.ts';
 import { createFavoritesDialog } from './hud/favoritesDialog.ts';
@@ -26,11 +26,12 @@ import { createNavigationDialog } from './hud/navigationDialog.ts';
 import { createNavigation } from './nav/navigation.ts';
 import { isShown } from './nav/routeProgress.ts';
 import { createStreetReadout } from './hud/streetReadout.ts';
+import { createHeightField } from './scene/heightField.ts';
 import { addGround, createStage } from './scene/stage.ts';
 import { buildingInfo } from './town/buildingInfo.ts';
 import { createBuildingPicker } from './town/buildingPicker.ts';
 import { currentStreet, hitsVehicle, outsideDepth, vehicleOverlap } from './town/collision.ts';
-import { favoritesOf, fromWorld, loadSettings, saveFavorites, saveSettings, speedLimitOf, appearanceOf, groundOf, monitoringEnabled, roadLockOf, toWorld, townSettings, vehicleOf } from './settings/settingsStore.ts';
+import { favoritesOf, fromWorld, loadSettings, saveFavorites, saveSettings, speedLimitOf, appearanceOf, groundOf, heightsOf, monitoringEnabled, roadLockOf, toWorld, townSettings, vehicleOf } from './settings/settingsStore.ts';
 import { findStart } from './town/roads.ts';
 import { createTileManager, createWholeTown, type TownTiles } from './town/tileManager.ts';
 import { createTownKit } from './town/townChunk.ts';
@@ -57,13 +58,21 @@ async function main(): Promise<void> {
     let appearance = appearanceOf(settings);
     let ground = groundOf(settings);
     let speedLimitKmh = speedLimitOf(settings);
-    const kit = createTownKit(renderer);
     const streaming = TOWN_LOAD_MODE === 'tiles';
     status.textContent = streaming ? 'Loading tiles…' : 'Loading town…';
-    const tiles: TownTiles = streaming
-      ? createTileManager(DEFAULT_TOWN, scene, kit, appearance, ground, await fetchTileIndex(DEFAULT_TOWN))
+    const tileIndex = streaming ? await fetchTileIndex(DEFAULT_TOWN) : null;
+    // Heights: y = 0 is the town's lowest ground. Off (or without height data) the field is flat 0.
+    const field = createHeightField(tileIndex?.heights?.min ?? 0, tileIndex?.tileSize ?? 500);
+    const heightsSupported = tileIndex?.heights !== undefined;
+    let heights = heightsSupported && heightsOf(settings);
+    field.setEnabled(heights);
+    const kit = createTownKit(renderer, field);
+    const tiles: TownTiles = tileIndex
+      ? createTileManager(DEFAULT_TOWN, scene, kit, appearance, ground, tileIndex)
       : createWholeTown(scene, kit, await fetchTown(DEFAULT_TOWN), appearance, ground);
-    addGround(scene, renderer, tiles.index.bbox);
+    const earth = addGround(scene, renderer, tiles.index.bbox);
+    const EARTH_BELOW_TERRAIN = -0.5; // with Heights on the flat plane sits under the terrain, so it never pokes through
+    earth.position.y = heights ? EARTH_BELOW_TERRAIN : 0;
 
     const carModel = createCarModel(vehicleOf(settings));
     scene.add(carModel.group);
@@ -95,7 +104,7 @@ async function main(): Promise<void> {
       steerHeld: held => roadLock.steerHeld(held),
       autoSteer: (pose, speed) => roadLock.autoSteer(pose, speed),
       arrow: () => roadLock.arrow(),
-    });
+    }, field.heightAt);
     tiles.update(car.position);
 
     car.setSpeedLimit(speedLimitOf(settings)); // before the first frame
@@ -156,6 +165,18 @@ async function main(): Promise<void> {
       else tooltip.close();
     });
 
+    /** Switches the terrain live: rebuilds the loaded tiles, then puts the car and camera on the new ground. */
+    function applyHeights(on: boolean): void {
+      if (!heightsSupported || on === heights) return;
+      heights = on;
+      const started = performance.now();
+      tiles.setHeights(on); // rebuilds the loaded tiles now
+      earth.position.y = on ? EARTH_BELOW_TERRAIN : 0;
+      car.setPose(car.position.x, car.position.z, car.heading); // same x/z and heading, on the new ground
+      followCamera.jumpTo(car.position, car.heading);
+      debugLog?.event('heights', { on, ms: +(performance.now() - started).toFixed(1) });
+    }
+
     const settingsDialog = createSettingsDialog({
       initial: () => {
         const stored = loadSettings();
@@ -165,6 +186,7 @@ async function main(): Promise<void> {
           vehicle: vehicleOf(stored),
           appearance: appearanceOf(stored),
           ground: groundOf(stored),
+          heights,
           monitoring: perf.visible, // the panel itself is the truth, also when storage is blocked
           roadLock: roadLock.active,
         };
@@ -176,9 +198,11 @@ async function main(): Promise<void> {
         return findStart(tiles.segmentsNear(world), world);
       },
       bounds: tiles.index.bbox,
+      heightsUnavailable: !streaming ? 'Heights need tiles.'
+        : !heightsSupported ? 'This town’s tiles have no height data. Run npm run dem, then npm run tile.' : null,
       onOpenChange: open => onDialogOpenChange(open),
-      onSave: ({ startPoint, speedLimitKmh: newLimitKmh, vehicle, appearance: newAppearance, ground: newGround, monitoring, roadLock: wantsRoadLock }) => {
-        debugLog?.event('settingsSaved', { startPoint, speedLimitKmh: newLimitKmh, vehicle, appearance: newAppearance, ground: newGround, monitoring, roadLock: wantsRoadLock });
+      onSave: ({ startPoint, speedLimitKmh: newLimitKmh, vehicle, appearance: newAppearance, ground: newGround, heights: newHeights, monitoring, roadLock: wantsRoadLock }) => {
+        debugLog?.event('settingsSaved', { startPoint, speedLimitKmh: newLimitKmh, vehicle, appearance: newAppearance, ground: newGround, heights: newHeights, monitoring, roadLock: wantsRoadLock });
         const latest = loadSettings();
         const previous = townSettings(latest, DEFAULT_TOWN).startPoint;
         latest.towns[DEFAULT_TOWN] = { ...latest.towns[DEFAULT_TOWN], startPoint };
@@ -194,6 +218,10 @@ async function main(): Promise<void> {
         tiles.setAppearance(newAppearance);
         ground = newGround;
         tiles.setGround(newGround);
+        if (heightsSupported) { // without height data the checkbox is disabled and the saved choice is left alone
+          latest.heights = newHeights;
+          applyHeights(newHeights);
+        }
         car.setSpeedLimit(newLimitKmh);
         // Only a new starting point moves the car; a new limit alone must not interrupt driving.
         if (startPoint.x !== previous.x || startPoint.y !== previous.y) {
@@ -313,6 +341,19 @@ async function main(): Promise<void> {
         debugLog?.event('appearance', { appearance });
         tiles.setAppearance(appearance);
         saveSettings({ ...loadSettings(), appearance });
+      }
+      if (e.code === HEIGHTS_SHORTCUT && plainKey) {
+        if (settingsDialog.isOpen) {
+          settingsDialog.toggleHeights(); // applies on Save, like the other fields
+        } else if (!favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) {
+          if (!heightsSupported) {
+            toast(!streaming ? 'Heights need tiles' : 'No height data for this town');
+          } else {
+            applyHeights(!heights);
+            saveSettings({ ...loadSettings(), heights }); // if storage fails the terrain still toggles
+            toast(heights ? 'Heights: On' : 'Heights: Off');
+          }
+        }
       }
       if (e.code === GROUND_SHORTCUT && plainKey && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) {
         // Flips the saved ground between Detailed and Plain; the dialog's Ground choice stays the way to pick one explicitly.

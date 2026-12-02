@@ -1,9 +1,11 @@
 import * as THREE from 'three';
-import type { BuildingFeature, Junction, TownFeature } from '@town-navigator/shared';
+import type { BuildingFeature, Junction, TileHeights, TownFeature } from '@town-navigator/shared';
 import { createApartmentFacadeKit, type ApartmentFacadeKit } from './apartmentFacade.ts';
 import { createBuildingMaterialKit, type BuildingMaterialKit } from './buildingMaterials.ts';
 import { addBuildings, type Appearance } from './buildings.ts';
 import type { Obstacle } from './collision.ts';
+import type { HeightField } from '../scene/heightField.ts';
+import { buildTerrain, createTerrainMaterial } from '../scene/terrain.ts';
 import { toWorldJunctions, type WorldJunction } from './roadGraph.ts';
 import { addRoads, createRoadKit, type RoadKit, type StreetSegment } from './roads.ts';
 import { addPlaysets, placePlaysets } from './playgrounds.ts';
@@ -27,7 +29,12 @@ export interface TownKit {
   water: WaterKit;      // water, bank and shore materials and the shared shimmer clock
   trees: TreeKit;       // the six tree geometries and their material
   playsets: PlaysetKit; // the playground playset's geometries and materials
+  ground: HeightField;  // the loaded tiles' heights; heightAt is flat 0 while Heights is off
+  terrain: THREE.Material; // dry earth for the terrain meshes
 }
+
+/** Where a tile sits, so its chunk can register its heights and build its terrain. */
+export interface TileSpot { tx: number; ty: number; size: number }
 
 /** Detailed draws the surfaces, water and trees; Plain leaves only the earth. */
 export type GroundDetail = 'detailed' | 'plain';
@@ -48,7 +55,7 @@ export interface TownChunk {
   dispose(): void;
 }
 
-export function createTownKit(renderer: THREE.WebGLRenderer): TownKit {
+export function createTownKit(renderer: THREE.WebGLRenderer, ground: HeightField): TownKit {
   return {
     renderer,
     apartments: createApartmentFacadeKit(),
@@ -60,13 +67,20 @@ export function createTownKit(renderer: THREE.WebGLRenderer): TownKit {
     water: createWaterKit(renderer.capabilities.getMaxAnisotropy()),
     trees: createTreeKit(),
     playsets: createPlaysetKit(),
+    ground,
+    terrain: createTerrainMaterial(renderer.capabilities.getMaxAnisotropy()),
   };
 }
 
 export function buildChunk(
   kit: TownKit, features: TownFeature[], appearance: Appearance, ground: GroundDetail, junctions: Junction[] = [],
+  heights?: TileHeights, spot?: TileSpot,
 ): TownChunk {
   const group = new THREE.Group();
+  // The heights join heightAt whether or not Heights is on; only the mesh depends on it.
+  if (heights && spot) kit.ground.add(spot.tx, spot.ty, heights);
+  const terrain = heights && spot && kit.ground.enabled ? buildTerrain(kit.ground, spot.tx, spot.ty, spot.size, kit.terrain) : undefined;
+  if (terrain) group.add(terrain);
   const buildings = addBuildings(group, features, kit, appearance);
   const roads = addRoads(group, features, kit);
   const groundDetail = new THREE.Group(); // the surfaces, water, trees and playsets
@@ -92,6 +106,8 @@ export function buildChunk(
       if (disposed) return;
       disposed = true;
       group.removeFromParent();
+      if (heights && spot) kit.ground.remove(spot.tx, spot.ty);
+      terrain?.geometry.dispose();
       buildings.dispose();
       roads.dispose();
       surfaces.dispose();

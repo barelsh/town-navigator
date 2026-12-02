@@ -47,6 +47,7 @@ export interface DialogValues {
   vehicle: string;
   appearance: Appearance;
   ground: GroundDetail;
+  heights: boolean;
   monitoring: boolean;
   roadLock: boolean;
 }
@@ -57,6 +58,8 @@ export interface SettingsDialogOptions {
   /** Async, since the tiles around the point may have to load first. */
   preview(point: MapPoint): Promise<StartMatch>;
   bounds: TownBounds;
+  /** Why Heights can't be turned on (no height data, or whole-town mode); null when it can. */
+  heightsUnavailable: string | null;
   onOpenChange(open: boolean): void;
   /** Applies the values; returns false when they could not be stored. */
   onSave(values: DialogValues): boolean;
@@ -68,6 +71,8 @@ export interface SettingsDialog {
   toggleMonitoring(): void;
   /** Flips the Stick to roads box while the dialog is open; it applies on Save too. */
   toggleRoadLock(): void;
+  /** Flips the Heights box while the dialog is open (when it can be on); it applies on Save too. */
+  toggleHeights(): void;
 }
 
 export function createSettingsDialog(options: SettingsDialogOptions): SettingsDialog {
@@ -89,6 +94,8 @@ export function createSettingsDialog(options: SettingsDialogOptions): SettingsDi
   const carsSummary = $('settings-cars-summary');
   const monitoring = $<HTMLInputElement>('settings-monitoring');
   const roadLock = $<HTMLInputElement>('settings-road-lock');
+  const heights = $<HTMLInputElement>('settings-heights');
+  const heightsHint = $('settings-heights-hint');
   const appearanceRadios = [...document.querySelectorAll<HTMLInputElement>('input[name="settings-appearance"]')];
   const chosenAppearance = (): Appearance => appearanceRadios.find(r => r.checked)?.value === 'plain' ? 'plain' : 'realistic';
   const groundRadios = [...document.querySelectorAll<HTMLInputElement>('input[name="settings-ground"]')];
@@ -186,9 +193,13 @@ export function createSettingsDialog(options: SettingsDialogOptions): SettingsDi
 
   function open(): void {
     if (dialog.open) return;
-    const { startPoint: point, speedLimitKmh, vehicle, appearance, ground, monitoring: shown, roadLock: locked } = options.initial();
+    const { startPoint: point, speedLimitKmh, vehicle, appearance, ground, heights: terrain, monitoring: shown, roadLock: locked } = options.initial();
     monitoring.checked = shown;
     roadLock.checked = locked;
+    const unavailable = options.heightsUnavailable;
+    heights.disabled = unavailable !== null;
+    heights.checked = unavailable === null && terrain;
+    heightsHint.textContent = unavailable ?? 'Hills and valleys from real elevation data. Turning this on rebuilds the tiles around you.';
     for (const radio of appearanceRadios) radio.checked = radio.value === appearance;
     for (const radio of groundRadios) radio.checked = radio.value === ground;
     for (const radio of radios) radio.checked = radio.value === vehicle;
@@ -247,7 +258,7 @@ export function createSettingsDialog(options: SettingsDialogOptions): SettingsDi
     e.preventDefault();
     const point = read(), speedLimitKmh = parseLimit(limitInput.value);
     if (!point || speedLimitKmh === null) return;
-    const stored = options.onSave({ startPoint: point, speedLimitKmh, vehicle: chosenVehicle(), appearance: chosenAppearance(), ground: chosenGround(), monitoring: monitoring.checked, roadLock: roadLock.checked });
+    const stored = options.onSave({ startPoint: point, speedLimitKmh, vehicle: chosenVehicle(), appearance: chosenAppearance(), ground: chosenGround(), heights: heights.checked, monitoring: monitoring.checked, roadLock: roadLock.checked });
     if (stored) {
       dialog.close();
     } else {
@@ -267,5 +278,6 @@ export function createSettingsDialog(options: SettingsDialogOptions): SettingsDi
     get isOpen() { return dialog.open; },
     toggleMonitoring() { if (dialog.open) monitoring.checked = !monitoring.checked; },
     toggleRoadLock() { if (dialog.open) roadLock.checked = !roadLock.checked; },
+    toggleHeights() { if (dialog.open && !heights.disabled) heights.checked = !heights.checked; },
   };
 }

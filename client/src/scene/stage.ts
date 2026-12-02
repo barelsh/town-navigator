@@ -55,7 +55,7 @@ export function createStage(): Stage {
 
 export function addGround(
   scene: THREE.Scene, renderer: THREE.WebGLRenderer, [minX, minY, maxX, maxY]: TownBounds
-): void {
+): THREE.Mesh {
   const width = maxX - minX + GROUND_MARGIN, depth = maxY - minY + GROUND_MARGIN;
   const centerX = (minX + maxX) / 2, centerZ = -(minY + maxY) / 2;
   const map = earthDetailTexture(renderer.capabilities.getMaxAnisotropy());
@@ -68,4 +68,5 @@ export function addGround(
   ground.receiveShadow = true;
   ground.renderOrder = GROUND_ORDER; // the earth draws first; the surfaces and then the rest of the scene paint over it
   scene.add(ground);
+  return ground;
 }

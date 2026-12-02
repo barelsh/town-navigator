@@ -34,6 +34,8 @@ export function createCarController(
   overlap: (x: number, z: number, heading: number) => number,
   /** While active and locked, it places the car on the road each frame: steering and collision are skipped. */
   guide?: DriveGuide,
+  /** The ground height at a point; 0 when Heights is off. */
+  groundAt: (x: number, z: number) => number = () => 0,
 ): CarController {
   const { group } = model;
   const keys: Record<string, boolean> = {};
@@ -66,7 +68,7 @@ export function createCarController(
     return at === null || performance.now() - at >= TAP_MS;
   };
 
-  group.position.set(start.x, 0, start.z);
+  group.position.set(start.x, groundAt(start.x, start.z), start.z);
   group.rotation.y = start.heading;
 
   let speed = 0, heading = start.heading;
@@ -92,14 +94,14 @@ export function createCarController(
     },
 
     resetTo(next) {
-      group.position.set(next.x, 0, next.z);
+      group.position.set(next.x, groundAt(next.x, next.z), next.z);
       heading = next.heading;
       group.rotation.y = heading;
       speed = 0;
     },
 
     setPose(x, z, nextHeading) {
-      group.position.set(x, 0, z);
+      group.position.set(x, groundAt(x, z), z);
       heading = nextHeading;
       group.rotation.y = heading;
     },
@@ -129,7 +131,7 @@ export function createCarController(
         // Stick to roads: W and S set the speed; the road decides where the car goes, so A and D do nothing
         // and a building footprint under the road can't trap the car.
         const next = guide.step({ x: group.position.x, z: group.position.z, heading }, speed, dt);
-        group.position.set(next.x, 0, next.z);
+        group.position.set(next.x, groundAt(next.x, next.z), next.z);
         heading = next.heading;
         group.rotation.y = heading;
         speed = next.speed;
@@ -173,6 +175,8 @@ export function createCarController(
           guide.observe({ x: group.position.x, z: group.position.z, heading }, speed, dt);
         }
       }
+
+      group.position.y = groundAt(group.position.x, group.position.z); // pitch and roll come with TN-53
 
       for (const wheel of model.wheels) wheel.rotation.x += speed * dt / model.spec.wheelRadius;
     },

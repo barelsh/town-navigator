@@ -16,7 +16,7 @@
     A D / ← → steer · C switch camera<br />
     With stick to roads: tap A D to choose the turn, hold to steer<br />
     Click a building for details<br />
-    <kbd>P</kbd> settings · <kbd>V</kbd> building view · <kbd>G</kbd> ground<br />
+    <kbd>P</kbd> settings · <kbd>V</kbd> building view · <kbd>G</kbd> ground · <kbd>H</kbd> heights<br />
     <kbd>M</kbd> performance panel · <kbd>F</kbd> favorites · <kbd>B</kbd> tile map<br />
     <kbd>R</kbd> stick to roads · <kbd>N</kbd> navigation<br />
     Speed: <span id="speed">0</span> km/h
@@ -118,6 +118,8 @@
           <label class="choice"><input type="radio" name="settings-ground" value="detailed"><span class="choice-card"><b>Detailed</b><span>Parks, fields, parking lots and trees</span></span></label>
           <label class="choice"><input type="radio" name="settings-ground" value="plain"><span class="choice-card"><b>Plain</b><span>Dry earth only, lighter to draw</span></span></label>
         </div>
+        <label class="check" for="settings-heights"><input type="checkbox" id="settings-heights" aria-keyshortcuts="H"> Heights <kbd>H</kbd></label>
+        <p class="hint" id="settings-heights-hint"></p>
       </fieldset>
       <fieldset>
         <legend>Driving</legend>

@@ -29,6 +29,10 @@ export interface TownTiles {
   roadGraphNear(): RoadGraph;
   setAppearance(appearance: Appearance): void;
   setGround(ground: GroundDetail): void;
+  /** True when the tiles carry heights, so Heights can be turned on. */
+  readonly hasHeights: boolean;
+  /** Turns the terrain on or off: every loaded tile is rebuilt in this call. Does nothing without heights. */
+  setHeights(on: boolean): void;
   updateLabels(heading: number): void;
   /** Status of every tile that isn't idle, for the tile map. Keys are `${tx},${ty}`. */
   statuses(): ReadonlyMap<string, TileStatus>;
@@ -70,6 +74,8 @@ export function createWholeTown(
     roadGraphNear: () => (graph ??= createRoadGraph(chunk.segments, [])), // no junctions: no zones
     setAppearance: a => chunk.setAppearance(a),
     setGround: g => chunk.setGround(g),
+    hasHeights: false, // the whole-town file has no heights
+    setHeights() {},
     updateLabels: h => chunk.updateLabels(h),
     statuses: () => new Map([['0,0', 'loaded']]),
     carTile: () => ({ tx: 0, ty: 0 }),
@@ -88,6 +94,7 @@ interface Entry extends TileKey {
   status: TileStatus;
   controller: AbortController;
   tile?: TownTile;     // fetched, waiting to be built
+  source?: TownTile;   // kept after the build, so the chunk can be rebuilt when Heights changes
   chunk?: TownChunk;
   fetched: Promise<void>; // settles when the fetch succeeded, failed or was aborted
 }
@@ -129,6 +136,17 @@ export function createTileManager(
     setGround(next) {
       ground = next;
       for (const entry of entries.values()) entry.chunk?.setGround(next);
+    },
+    hasHeights: index.heights !== undefined,
+    setHeights(on) {
+      if (!manager.hasHeights) return;
+      kit.ground.setEnabled(on);
+      for (const entry of entries.values()) {
+        if (!entry.chunk || !entry.source) continue;
+        removeChunk(entry);
+        addChunk(entry, makeChunk(entry, entry.source));
+      }
+      changed();
     },
     updateLabels(heading) {
       for (const entry of entries.values()) entry.chunk?.updateLabels(heading);
@@ -205,22 +223,27 @@ export function createTileManager(
     const at = ready.indexOf(entry);
     if (at >= 0) ready.splice(at, 1);
     if (entries.get(entry.key) !== entry || !entry.tile) return;
-    const chunk = buildChunk(kit, entry.tile.features, appearance, ground, entry.tile.junctions);
+    entry.source = entry.tile;
     entry.tile = undefined;
-    entry.chunk = chunk;
+    addChunk(entry, makeChunk(entry, entry.source));
     entry.status = 'loaded';
+    changed();
+  }
+
+  function makeChunk(entry: Entry, tile: TownTile): TownChunk {
+    return buildChunk(kit, tile.features, appearance, ground, tile.junctions, tile.heights, { tx: entry.tx, ty: entry.ty, size });
+  }
+
+  function addChunk(entry: Entry, chunk: TownChunk): void {
+    entry.chunk = chunk;
     scene.add(chunk.group);
     for (const [object, feature] of chunk.pickTargets) pickTargets.set(object, feature);
     occluders.push(...chunk.occluders);
     manager.tallestBuilding = Math.max(manager.tallestBuilding, chunk.tallestBuilding);
-    changed();
   }
 
-  function drop(entry: Entry): void {
-    entries.delete(entry.key);
-    const at = ready.indexOf(entry);
-    if (at >= 0) ready.splice(at, 1);
-    entry.controller.abort();
+  /** Takes the entry's chunk out of the scene and the pick and occluder lists, and frees it. */
+  function removeChunk(entry: Entry): void {
     const { chunk } = entry;
     if (!chunk) return;
     for (const object of chunk.pickTargets.keys()) pickTargets.delete(object);
@@ -230,6 +253,15 @@ export function createTileManager(
     occluders.length = kept;
     chunk.dispose();
     entry.chunk = undefined;
+  }
+
+  function drop(entry: Entry): void {
+    entries.delete(entry.key);
+    const at = ready.indexOf(entry);
+    if (at >= 0) ready.splice(at, 1);
+    entry.controller.abort();
+    if (!entry.chunk) return;
+    removeChunk(entry);
     changed();
   }
 

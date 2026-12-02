@@ -36,7 +36,7 @@ export function createFollowCamera(
   });
 
   const target = startPosition.clone();
-  camera.position.set(startPosition.x - 10, 6, startPosition.z - 10);
+  camera.position.set(startPosition.x - 10, startPosition.y + 6, startPosition.z - 10);
 
   return {
     setInputEnabled(enabled) {
@@ -50,9 +50,9 @@ export function createFollowCamera(
       collision.setPivotHeight(offset.pivotHeight);
     },
     jumpTo(carPosition, heading) {
-      target.copy(carPosition).setY(1);
+      target.copy(carPosition).setY(carPosition.y + 1);
       if (mode === TOP_DOWN) {
-        camera.position.set(carPosition.x, topDownHeight(), carPosition.z);
+        camera.position.set(carPosition.x, carPosition.y + topDownHeight(), carPosition.z);
         camera.up.set(Math.sin(heading), 0, Math.cos(heading));
       } else {
         camera.position.set(
@@ -75,7 +75,7 @@ export function createFollowCamera(
       if (mode === CHASE) collision.apply(camera, carPosition, dt);
       else collision.reset();
       camera.up.lerp(up, 1 - Math.exp(-dt * 5)).normalize();
-      target.lerp(carPosition.clone().setY(1), 1 - Math.exp(-dt * 8));
+      target.lerp(carPosition.clone().setY(carPosition.y + 1), 1 - Math.exp(-dt * 8));
       camera.lookAt(target);
     },
   };

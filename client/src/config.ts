@@ -6,6 +6,7 @@ export const SETTINGS_SHORTCUT = 'KeyP';
 export const MONITORING_SHORTCUT = 'KeyM';
 export const APPEARANCE_SHORTCUT = 'KeyV';
 export const GROUND_SHORTCUT = 'KeyG';
+export const HEIGHTS_SHORTCUT = 'KeyH';
 export const FAVORITES_SHORTCUT = 'KeyF';
 export const TILE_MAP_SHORTCUT = 'KeyB';
 export const ROAD_LOCK_SHORTCUT = 'KeyR';
