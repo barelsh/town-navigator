@@ -8,8 +8,8 @@ export function createBuildingBatch() {
 
   return {
     /** Copies each material group of a world-space geometry into its material's bucket,
-     *  tinted with that group's color. */
-    add(geometry: THREE.BufferGeometry, materials: THREE.Material[], colors: THREE.Color[]): void {
+     *  tinted with that group's color, lifted by `y`. */
+    add(geometry: THREE.BufferGeometry, materials: THREE.Material[], colors: THREE.Color[], y = 0): void {
       const source = geometry.index ? geometry.toNonIndexed() : geometry;
       const { position, normal, uv } = source.attributes;
       const groups = source.groups.length ? source.groups : [{ start: 0, count: position.count, materialIndex: 0 }];
@@ -18,7 +18,7 @@ export function createBuildingBatch() {
         let bucket = buckets.get(material);
         if (!bucket) buckets.set(material, bucket = { positions: [], normals: [], uvs: [], colors: [] });
         for (let i = start; i < start + count; i++) {
-          bucket.positions.push(position.getX(i), position.getY(i), position.getZ(i));
+          bucket.positions.push(position.getX(i), position.getY(i) + y, position.getZ(i));
           bucket.normals.push(normal.getX(i), normal.getY(i), normal.getZ(i));
           bucket.uvs.push(uv.getX(i), uv.getY(i));
           bucket.colors.push(color.r, color.g, color.b);

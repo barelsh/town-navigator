@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Position } from 'geojson';
 import type { TownFeature } from '@town-navigator/shared';
+import type { HeightField } from '../scene/heightField.ts';
 import { pointInRing, type Point2 } from './geometry.ts';
 import { PLAYSET_RADIUS, type PlaysetKit } from './playsetModel.ts';
 
@@ -41,8 +42,21 @@ export interface ChunkPlaysets {
 
 const UP = new THREE.Vector3(0, 1, 0);
 
+/** The lowest ground under the playset's circle: its center and two rings of eight points. */
+function lowestUnder(pl: PlaysetPlacement, field: Pick<HeightField, 'heightAt'>): number {
+  const r = PLAYSET_RADIUS * pl.scale;
+  let low = field.heightAt(pl.x, pl.z);
+  for (const f of [0.5, 1]) for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    low = Math.min(low, field.heightAt(pl.x + Math.cos(a) * r * f, pl.z + Math.sin(a) * r * f));
+  }
+  return low;
+}
+
 /** Two InstancedMeshes (solid parts and nets) holding every playset of a chunk. */
-export function addPlaysets(parent: THREE.Object3D, placements: PlaysetPlacement[], kit: PlaysetKit): ChunkPlaysets {
+export function addPlaysets(
+  parent: THREE.Object3D, placements: PlaysetPlacement[], kit: PlaysetKit, field?: Pick<HeightField, 'heightAt'>,
+): ChunkPlaysets {
   if (!placements.length) return { count: 0, meshes: [], dispose() {} };
   const meshes = [
     new THREE.InstancedMesh(kit.solid, kit.material, placements.length),
@@ -50,7 +64,7 @@ export function addPlaysets(parent: THREE.Object3D, placements: PlaysetPlacement
   ];
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
   placements.forEach((pl, i) => {
-    m.compose(p.set(pl.x, 0, pl.z), q.setFromAxisAngle(UP, pl.yaw), s.setScalar(pl.scale));
+    m.compose(p.set(pl.x, field ? lowestUnder(pl, field) - 0.15 : 0, pl.z), q.setFromAxisAngle(UP, pl.yaw), s.setScalar(pl.scale));
     for (const mesh of meshes) mesh.setMatrixAt(i, m);
   });
   for (const mesh of meshes) {

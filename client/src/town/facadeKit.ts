@@ -87,12 +87,16 @@ export function createPartStore<P extends string>(kit: PartMaterials<P>) {
   const parts = Object.fromEntries(names.map(name => [name, [] as THREE.Matrix4[]])) as Record<P, THREE.Matrix4[]>;
   const matrix = new THREE.Matrix4(), u = new THREE.Vector3(), n = new THREE.Vector3(), size = new THREE.Vector3();
   const UP = new THREE.Vector3(0, 1, 0);
+  let base = 0; // added to every part's y: where the current building's model starts
 
   return {
+    /** Lifts every part placed from now on by `y`, for a building seated on sloping ground. */
+    setBase(y: number): void { base = y; },
+
     /** A unit box sized and placed in the wall's frame: `along` the wall, at height `y`, `out` from its face. */
     place(part: P, w: Wall, along: number, y: number, out: number, sizeU: number, sizeV: number, sizeW: number): void {
       matrix.makeBasis(u.set(w.ux, 0, w.uz), UP, n.set(w.nx, 0, w.nz)).scale(size.set(sizeU, sizeV, sizeW));
-      matrix.setPosition(w.ax + w.ux * along + w.nx * out, y, w.az + w.uz * along + w.nz * out);
+      matrix.setPosition(w.ax + w.ux * along + w.nx * out, y + base, w.az + w.uz * along + w.nz * out);
       parts[part].push(matrix.clone());
     },
 
@@ -122,7 +126,7 @@ export function createPartStore<P extends string>(kit: PartMaterials<P>) {
 /** What one chunk's facade builder offers: add parts for a building, then finish into instanced meshes. */
 export interface FacadeBuilder {
   /** Adds parts for one building. `footprint` is its outer ring in world [x, z], without the repeated last point. */
-  add(id: string, footprint: Point2[], height: number, floors: number): void;
+  add(id: string, footprint: Point2[], height: number, floors: number, baseY?: number): void;
   /** Adds one instanced mesh per part type to the parent. */
   finish(parent: THREE.Object3D): { stats: FacadeStats; meshes: THREE.InstancedMesh[] };
 }

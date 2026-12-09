@@ -41,7 +41,7 @@ export function createSchoolFacadeKit(): SchoolFacadeKit {
     wallMaterial,
 
     begin() {
-    const { place, finish } = createPartStore(partMaterials);
+    const { place, finish, setBase } = createPartStore(partMaterials);
 
     // A wall with an inside corner at both ends is a recess. Other walls split into sections of about 17 m.
     function sectionsOf(w: Wall, recessed: boolean, order: { next: number }): Section[] {
@@ -89,7 +89,8 @@ export function createSchoolFacadeKit(): SchoolFacadeKit {
     }
 
     return {
-      add(id, footprint, height, floors) {
+      add(id, footprint, height, floors, baseY = 0) {
+        setBase(baseY);
         const ring = windOutward(footprint);
         const walls = wallsOf(ring);
         const floorHeight = height / floors;

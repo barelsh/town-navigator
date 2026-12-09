@@ -81,14 +81,14 @@ export function buildChunk(
   if (heights && spot) kit.ground.add(spot.tx, spot.ty, heights);
   const terrain = heights && spot && kit.ground.enabled ? buildTerrain(kit.ground, spot.tx, spot.ty, spot.size, kit.terrain) : undefined;
   if (terrain) group.add(terrain);
-  const buildings = addBuildings(group, features, kit, appearance);
+  const buildings = addBuildings(group, features, kit, appearance, kit.ground);
   const roads = addRoads(group, features, kit);
   const groundDetail = new THREE.Group(); // the surfaces, water, trees and playsets
   group.add(groundDetail);
   const surfaces = addSurfaces(groundDetail, features, kit.surfaces, kit.ground);
   const water = addWater(groundDetail, features, kit.water, kit.ground);
-  const trees = addTrees(groundDetail, plantTrees(features, roads.segments, buildings.obstacles), kit.trees);
-  const playsets = addPlaysets(groundDetail, placePlaysets(features), kit.playsets);
+  const trees = addTrees(groundDetail, plantTrees(features, roads.segments, buildings.obstacles), kit.trees, kit.ground);
+  const playsets = addPlaysets(groundDetail, placePlaysets(features), kit.playsets, kit.ground);
   groundDetail.visible = ground === 'detailed';
   let disposed = false;
   return {

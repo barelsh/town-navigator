@@ -5,6 +5,7 @@ import { hitsBuilding, type Obstacle } from './collision.ts';
 import { hashId } from './facadeKit.ts';
 import { distanceToSegment, pointAlong, pointInRing, ringPoints, type Point2 } from './geometry.ts';
 import type { StreetSegment } from './roads.ts';
+import type { HeightField } from '../scene/heightField.ts';
 import type { TreeKit } from './treeModels.ts';
 import {
   BUILDING_CLEARANCE, MAX_TREES_PER_TILE, NO_TREES, pickModel, planOf, ROAD_CLEARANCE, STREAM_CLEARANCE,
@@ -191,9 +192,11 @@ export interface ChunkTrees {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+/** Trees stand this far into the ground, so a trunk on a slope has no gap under it. */
+const TRUNK_SINK = 0.15;
 
 /** One InstancedMesh per model and 125 m block: a tile chunk has at most 96, but only the blocks in view or in the shadow box are drawn. */
-export function addTrees(parent: THREE.Object3D, trees: TreeInstance[], kit: TreeKit): ChunkTrees {
+export function addTrees(parent: THREE.Object3D, trees: TreeInstance[], kit: TreeKit, field?: Pick<HeightField, 'heightAt'>): ChunkTrees {
   const byModel = new Map<string, TreeInstance[]>();
   for (const t of trees) {
     const group = `${t.model}:${Math.floor(t.x / TREE_BLOCK)}:${Math.floor(t.z / TREE_BLOCK)}`;
@@ -207,7 +210,7 @@ export function addTrees(parent: THREE.Object3D, trees: TreeInstance[], kit: Tre
     const mesh = new THREE.InstancedMesh(kit.geometry(list[0].model), kit.material, list.length);
     list.forEach((t, i) => {
       turn.setFromAxisAngle(UP, t.yaw);
-      mesh.setMatrixAt(i, matrix.compose(at.set(t.x, 0, t.z), turn, size.setScalar(t.scale)));
+      mesh.setMatrixAt(i, matrix.compose(at.set(t.x, field ? field.heightAt(t.x, t.z) - TRUNK_SINK : 0, t.z), turn, size.setScalar(t.scale)));
       mesh.setColorAt(i, shade.setScalar(t.shade));
     });
     mesh.computeBoundingSphere(); // per-block frustum and shadow culling

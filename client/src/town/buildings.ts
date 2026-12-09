@@ -9,6 +9,8 @@ import { createHouseGeometry, houseColors, houseFloors } from './houseModel.ts';
 import type { SchoolFacadeKit } from './schoolFacade.ts';
 import { buildingGroup, buildingHeight, buildingIcon, GROUP_COLORS, ROOF_SHADE, UNKNOWN_SHADES } from './buildingStyles.ts';
 import type { Obstacle } from './collision.ts';
+import { groundUnder, plinthGeometry } from './buildingGround.ts';
+import type { HeightField } from '../scene/heightField.ts';
 import { ringPoints, type Point2 } from './geometry.ts';
 
 const ICON_SIZE = 10;       // meters
@@ -87,6 +89,7 @@ export function addBuildings(
   features: TownFeature[],
   kit: { apartments: ApartmentFacadeKit; schools: SchoolFacadeKit; buildings: BuildingMaterialKit },
   appearance: Appearance,
+  field?: Pick<HeightField, 'heightAt'>,
 ): Buildings {
   const obstacles: Obstacle[] = [];
   let tallestBuilding = 0;
@@ -122,6 +125,8 @@ export function addBuildings(
     const geometry = house ? createHouseGeometry(ring, height, houseFloorCount) : plainGeometry;
     geometries.add(plainGeometry).add(geometry);
 
+    // With Heights on the model starts at the highest ground under the footprint, over a stone plinth.
+    const { low, top } = field ? groundUnder(ring, field) : { low: 0, top: 0 };
     const featureId = String(feature.id ?? feature.properties['@id'] ?? '');
     const group = buildingGroup(feature.properties);
     // From the id alone, so a building keeps its shade whatever order buildings load in.
@@ -135,25 +140,41 @@ export function addBuildings(
     if (house) {
       const c = houseColors(featureId, houseFloorCount > 1 ? 'duplex' : 'house');
       const windows = houseFloorCount > 1 ? mats.duplexWindows : mats.houseWindows;
-      realisticBatch.add(geometry, [mats.houseRoof, windows, mats.housePlaster], [c.roof, c.wall, c.wall]);
-      plainBatch.add(plainGeometry, blockMaterials, [roofColor, wallColor]);
+      realisticBatch.add(geometry, [mats.houseRoof, windows, mats.housePlaster], [c.roof, c.wall, c.wall], top);
+      plainBatch.add(plainGeometry, blockMaterials, [roofColor, wallColor], top);
     } else if (wallMaterial) {
-      realisticBatch.add(plainGeometry, [mats.blockRoof, wallMaterial], [roofColor, WHITE]);
-      plainBatch.add(plainGeometry, blockMaterials, [roofColor, wallColor]);
+      realisticBatch.add(plainGeometry, [mats.blockRoof, wallMaterial], [roofColor, WHITE], top);
+      plainBatch.add(plainGeometry, blockMaterials, [roofColor, wallColor], top);
     } else {
-      shared.add(plainGeometry, blockMaterials, [roofColor, wallColor]);
+      shared.add(plainGeometry, blockMaterials, [roofColor, wallColor], top);
+    }
+    // The plinth wears the building's own wall, so the base reads as part of it. The cap is never seen.
+    const plinth = plinthGeometry(shape, low, top);
+    if (plinth) {
+      if (house) {
+        const c = houseColors(featureId, houseFloorCount > 1 ? 'duplex' : 'house');
+        realisticBatch.add(plinth, [mats.houseRoof, mats.housePlaster], [c.roof, c.wall]);
+        plainBatch.add(plinth, blockMaterials, [roofColor, wallColor]);
+      } else if (wallMaterial) {
+        realisticBatch.add(plinth, [mats.blockRoof, wallMaterial], [roofColor, WHITE]);
+        plainBatch.add(plinth, blockMaterials, [roofColor, wallColor]);
+      } else {
+        shared.add(plinth, blockMaterials, [roofColor, wallColor]);
+      }
+      plinth.dispose();
     }
 
     // Hidden stand-in for clicks and camera collision; three.js raycasts invisible meshes.
     const mesh = new THREE.Mesh(wallMaterial || house ? geometry : plainGeometry, PROXY_MATERIAL);
     mesh.visible = false;
+    mesh.position.y = top;
     parent.add(mesh);
     objects.push(mesh);
     pickTargets.set(mesh, feature);
     if (house || wallMaterial) swaps.push({ proxy: mesh, plain: plainGeometry, realistic: geometry });
 
-    if (hasFacade) facades.add(featureId, ring, height, floors);
-    if (isSchool) schools.add(featureId, ring, height, floors);
+    if (hasFacade) facades.add(featureId, ring, height, floors, top);
+    if (isSchool) schools.add(featureId, ring, height, floors, top);
     const xs = ring.map(p => p[0]), zs = ring.map(p => p[1]);
     const bounds = {
       minX: Math.min(...xs), maxX: Math.max(...xs),
@@ -164,7 +185,7 @@ export function addBuildings(
 
     const icon = buildingIcon(feature.properties);
     if (icon) {
-      const sprite = addBuildingIcon(parent, icon, (bounds.minX + bounds.maxX) / 2, (bounds.minZ + bounds.maxZ) / 2, height);
+      const sprite = addBuildingIcon(parent, icon, (bounds.minX + bounds.maxX) / 2, (bounds.minZ + bounds.maxZ) / 2, top + height);
       objects.push(sprite);
       pickTargets.set(sprite, feature);
     }

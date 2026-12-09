@@ -90,7 +90,7 @@ export function createApartmentFacadeKit(): ApartmentFacadeKit {
     wallMaterial,
 
     begin() {
-    const { place, finish } = createPartStore(partMaterials);
+    const { place, finish, setBase } = createPartStore(partMaterials);
 
     // Each takes the wall, the slot's center along it, the floor's base height and the floor height.
     const MODULES: Record<Module, (w: Wall, along: number, y: number, h: number) => void> = {
@@ -122,7 +122,8 @@ export function createApartmentFacadeKit(): ApartmentFacadeKit {
     }
 
     return {
-      add(id, footprint, height, floors) {
+      add(id, footprint, height, floors, baseY = 0) {
+        setBase(baseY);
         const ring = windOutward(footprint);
         const hash = hashId(id);
         const walls = wallsOf(ring);
