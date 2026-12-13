@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { StartPosition } from '../town/roads.ts';
 import { DEFAULT_SPEED_LIMIT_KMH } from '../settings/settingsStore.ts';
 import type { CarModel } from './carModel.ts';
+import { easeTilt, poseOnGround, type SurfaceAt } from './carTilt.ts';
 import { applyHold, CAP_BRAKE, type DriveGuide, type Side } from './roadLock.ts';
 
 export const ACCEL = 14, BRAKE = 24, FRICTION = 6; // m/s²
@@ -16,15 +17,18 @@ export interface CarController {
   readonly position: THREE.Vector3;
   readonly heading: number;
   readonly speed: number;
+  /** The car's tilt in radians: pitch is positive nose up, roll positive left side up. Always 0 with Heights off. */
+  readonly pitch: number;
+  readonly roll: number;
   update(dt: number): void;
   /** Sets the top speed in km/h. A lower limit than the current speed brakes the car down to it. */
   setSpeedLimit(kmh: number): void;
   /** Turns driving keys on or off; turning them off releases any held key. */
   setInputEnabled(enabled: boolean): void;
-  /** Puts the car at a start, stopped. */
+  /** Puts the car at a start, stopped, on the road: `start.y` is a bridge or tunnel deck's height, else the ground. Tilt is set at once. */
   resetTo(start: StartPosition): void;
-  /** Moves the car to a pose, keeping its speed. */
-  setPose(x: number, z: number, heading: number): void;
+  /** Moves the car to a pose, keeping its speed. `y` picks the level (a deck); omitted, the level the car is on. Tilt is set at once. */
+  setPose(x: number, z: number, heading: number, y?: number): void;
 }
 
 export function createCarController(
@@ -34,10 +38,11 @@ export function createCarController(
   overlap: (x: number, z: number, heading: number) => number,
   /** While active and locked, it places the car on the road each frame: steering and collision are skipped. */
   guide?: DriveGuide,
-  /** The ground height at a point; 0 when Heights is off. */
-  groundAt: (x: number, z: number) => number = () => 0,
+  /** The drivable height at a point near a level (TN-51); 0 when Heights is off. */
+  surfaceAt: SurfaceAt = () => 0,
 ): CarController {
   const { group } = model;
+  group.rotation.order = 'YXZ'; // heading first, then pitch and roll in the car's own frame
   const keys: Record<string, boolean> = {};
   let inputEnabled = true;
   // When each steering key went down (null: up), and whether that was inside a junction zone, where a quick tap
@@ -68,10 +73,17 @@ export function createCarController(
     return at === null || performance.now() - at >= TAP_MS;
   };
 
-  group.position.set(start.x, groundAt(start.x, start.z), start.z);
-  group.rotation.y = start.heading;
-
   let speed = 0, heading = start.heading;
+  let pitch = 0, roll = 0;
+  /** Puts the car on the surface at its x/z, near a level, with the tilt there at once. */
+  const settle = (nearY?: number) => {
+    const pose = poseOnGround(group.position.x, group.position.z, heading, model.spec, surfaceAt, nearY);
+    group.position.y = pose.y;
+    pitch = pose.pitch; roll = pose.roll;
+    group.rotation.set(-pitch, heading, roll);
+  };
+  group.position.set(start.x, 0, start.z);
+  settle(start.y);
   let maxSpeed = DEFAULT_SPEED_LIMIT_KMH / KMH_PER_MPS; // m/s
   const forward = new THREE.Vector3();
 
@@ -79,6 +91,8 @@ export function createCarController(
     position: group.position,
     get heading() { return heading; },
     get speed() { return speed; },
+    get pitch() { return pitch; },
+    get roll() { return roll; },
 
     setInputEnabled(enabled) {
       inputEnabled = enabled;
@@ -94,16 +108,17 @@ export function createCarController(
     },
 
     resetTo(next) {
-      group.position.set(next.x, groundAt(next.x, next.z), next.z);
+      group.position.set(next.x, 0, next.z);
       heading = next.heading;
-      group.rotation.y = heading;
+      settle(next.y);
       speed = 0;
     },
 
-    setPose(x, z, nextHeading) {
-      group.position.set(x, groundAt(x, z), z);
+    setPose(x, z, nextHeading, y) {
+      const level = y ?? group.position.y;
+      group.position.set(x, 0, z);
       heading = nextHeading;
-      group.rotation.y = heading;
+      settle(level);
     },
 
     update(dt) {
@@ -131,9 +146,9 @@ export function createCarController(
         // Stick to roads: W and S set the speed; the road decides where the car goes, so A and D do nothing
         // and a building footprint under the road can't trap the car.
         const next = guide.step({ x: group.position.x, z: group.position.z, heading }, speed, dt);
-        group.position.set(next.x, groundAt(next.x, next.z), next.z);
+        group.position.x = next.x;
+        group.position.z = next.z;
         heading = next.heading;
-        group.rotation.y = heading;
         speed = next.speed;
       } else {
         let steer = (steering('left') ? 1 : 0) - (steering('right') ? 1 : 0);
@@ -176,7 +191,13 @@ export function createCarController(
         }
       }
 
-      group.position.y = groundAt(group.position.x, group.position.z); // pitch and roll come with TN-53
+      // Height follows the surface under the four wheels (nearY keeps the car on a deck, or under it); the tilt eases
+      // toward it. After every move path above, so a rolled-back or held pose gets its own height too.
+      const pose = poseOnGround(group.position.x, group.position.z, heading, model.spec, surfaceAt, group.position.y);
+      group.position.y = pose.y;
+      pitch = easeTilt(pitch, pose.pitch, dt);
+      roll = easeTilt(roll, pose.roll, dt);
+      group.rotation.set(-pitch, heading, roll);
 
       for (const wheel of model.wheels) wheel.rotation.x += speed * dt / model.spec.wheelRadius;
     },

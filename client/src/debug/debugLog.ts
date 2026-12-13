@@ -12,7 +12,7 @@ export const FRAME_FIELDS = [
   // milliseconds spent in each stage of the frame, and in all of it
   'msTiles', 'msCar', 'msCamera', 'msHud', 'msRender', 'msTotal',
   // the car, and the W S A D keys held (bits 1 2 4 8)
-  'x', 'z', 'heading', 'speed', 'keys',
+  'x', 'z', 'heading', 'speed', 'keys', 'y', 'pitch', 'roll',
   // the road lock
   'lockActive', 'lockMode', 'hold', 'candHeading', 'candFlow',
   'zoneX', 'zoneZ', 'zoneR', 'lastZoneR',

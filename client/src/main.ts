@@ -110,12 +110,18 @@ async function main(): Promise<void> {
       steerHeld: held => roadLock.steerHeld(held),
       autoSteer: (pose, speed) => roadLock.autoSteer(pose, speed),
       arrow: () => roadLock.arrow(),
-    }, field.heightAt);
+    }, tiles.surfaceAt);
     tiles.update(car.position);
 
     car.setSpeedLimit(speedLimitOf(settings)); // before the first frame
 
-    const followCamera = createFollowCamera(camera, car.position, tiles.tallestBuilding, tiles.occluders);
+    const followCamera = createFollowCamera(camera, car.position, tiles.tallestBuilding, tiles.occluders, {
+      enabled: () => field.enabled,
+      heightAt: field.heightAt,
+      highestNear: () => tiles.highestGroundNear(),
+      // The car's surface is more than 3 m under the ground over it: it is in a tunnel.
+      carInTunnel: () => field.enabled && field.heightAt(car.position.x, car.position.z) - car.position.y > 3,
+    });
     followCamera.setChaseOffset(chaseOffset(carModel.spec));
     followCamera.jumpTo(car.position, car.heading);
     tiles.onChange(() => followCamera.setTallestBuilding(tiles.tallestBuilding));
@@ -144,7 +150,7 @@ async function main(): Promise<void> {
       if (on === roadLock.active) return on;
       if (on) {
         const snapped = roadLock.engage(carPose(), graphNear());
-        if (snapped) car.setPose(snapped.x, snapped.z, snapped.heading); // a few meters at most; the camera follows
+        if (snapped) car.setPose(snapped.x, snapped.z, snapped.heading); // a few meters at most; the camera follows (same level)
         else if (!quiet) toast('No road nearby: Stick to roads stays off');
       } else {
         roadLock.disengage();
@@ -180,7 +186,10 @@ async function main(): Promise<void> {
       turnIntent.invalidate(); // the arrows and the route line follow the new ground
       navOverlay.invalidate();
       earth.position.y = on ? EARTH_BELOW_TERRAIN : 0;
-      car.setPose(car.position.x, car.position.z, car.heading); // same x/z and heading, on the new ground
+      // Same x/z and heading, on the new ground: on a bridge or tunnel deck if the car is on one.
+      const road = findStart(tiles.segmentsNear(), car.position);
+      const onDeck = road.y !== undefined && road.distance < 4;
+      car.setPose(car.position.x, car.position.z, car.heading, onDeck ? road.y : tiles.surfaceAt(car.position.x, car.position.z));
       followCamera.jumpTo(car.position, car.heading);
       debugLog?.event('heights', { on, ms: +(performance.now() - started).toFixed(1) });
     }
@@ -418,7 +427,7 @@ async function main(): Promise<void> {
       const s = debugLog.sample, [t0, t1, t2, t3, t4, t5, t6] = marks;
       s.t = t0; s.interval = lastTick ? t0 - lastTick : 0; s.dt = dt * 1000; lastTick = t0;
       s.msTiles = t1 - t0; s.msCar = t2 - t1; s.msCamera = t3 - t2; s.msHud = t4 - t3; s.msRender = t5 - t4; s.msTotal = t6 - t0;
-      s.x = car.position.x; s.z = car.position.z; s.heading = car.heading; s.speed = car.speed;
+      s.x = car.position.x; s.y = car.position.y; s.pitch = car.pitch; s.roll = car.roll; s.z = car.position.z; s.heading = car.heading; s.speed = car.speed;
       roadLock.inspect(lockView);
       s.lockActive = lockView.active; s.lockMode = lockView.mode; s.hold = lockView.hold;
       s.candHeading = lockView.candHeading; s.candFlow = lockView.candFlow;

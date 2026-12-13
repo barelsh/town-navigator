@@ -31,6 +31,8 @@ export interface TownTiles {
    * and a car under it stays below. Without `nearY`, the ground. 0 when Heights is off.
    */
   surfaceAt(x: number, z: number, nearY?: number): number;
+  /** The highest ground in the 3 x 3 tiles around the car, meters above the datum (from the index). 0 when Heights is off. */
+  highestGroundNear(): number;
   /** Road graph over the 3 x 3 around the car's tile. Built on first use, cached until the tiles change. */
   roadGraphNear(): RoadGraph;
   setAppearance(appearance: Appearance): void;
@@ -78,6 +80,7 @@ export function createWholeTown(
     obstaclesNear: () => chunk.obstacles,
     segmentsNear: () => chunk.segments,
     surfaceAt: () => 0, // no heights in whole-town mode
+    highestGroundNear: () => 0,
     roadGraphNear: () => (graph ??= createRoadGraph(chunk.segments, [])), // no junctions: no zones
     setAppearance: a => chunk.setAppearance(a),
     setGround: g => chunk.setGround(g),
@@ -135,7 +138,7 @@ export function createTileManager(
   const occluders: THREE.Mesh[] = [];
   const manager: TownTiles = {
     index, pickTargets, occluders, tallestBuilding: 0,
-    update, ensureLoaded, obstaclesNear, segmentsNear, surfaceAt, roadGraphNear, onChange,
+    update, ensureLoaded, obstaclesNear, segmentsNear, surfaceAt, highestGroundNear, roadGraphNear, onChange,
     setAppearance(next) {
       appearance = next;
       for (const entry of entries.values()) entry.chunk?.setAppearance(next);
@@ -368,6 +371,18 @@ export function createTileManager(
 
   function segmentsNear(point?: XZ): StreetSegment[] {
     return nearbyOf(point).segments;
+  }
+
+  function highestGroundNear(): number {
+    if (!kit.ground.enabled || !car || !index.heights) return 0;
+    let top = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const max = lookup.get(keyOf({ tx: car.tx + dx, ty: car.ty + dy }))?.maxHeight;
+        if (max !== undefined) top = Math.max(top, max - kit.ground.datum);
+      }
+    }
+    return top;
   }
 
   function surfaceAt(x: number, z: number, nearY?: number): number {

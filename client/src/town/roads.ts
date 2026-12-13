@@ -37,6 +37,8 @@ export interface StartPosition {
   x: number;
   z: number;
   heading: number;
+  /** The deck height when the road is a bridge or tunnel with Heights on (TN-51); without it, the ground. */
+  y?: number;
 }
 
 export interface RoadNetwork {
@@ -205,7 +207,7 @@ export interface StartMatch extends StartPosition {
 export function findStart(segments: StreetSegment[], target: { x: number; z: number }): StartMatch {
   let best: StartMatch = { x: target.x, z: target.z, heading: 0, name: undefined, distance: 0 }; // no drivable road
   let closest = Infinity;
-  for (const { ax, az, bx, bz, drivable, name } of segments) {
+  for (const { ax, az, bx, bz, drivable, name, ya, yb } of segments) {
     if (!drivable) continue;
     const dx = bx - ax, dz = bz - az;
     const t = THREE.MathUtils.clamp(((target.x - ax) * dx + (target.z - az) * dz) / (dx * dx + dz * dz), 0, 1);
@@ -213,7 +215,7 @@ export function findStart(segments: StreetSegment[], target: { x: number; z: num
     const distance = Math.hypot(x - target.x, z - target.z);
     if (distance < closest) {
       closest = distance;
-      best = { x, z, heading: Math.atan2(dx, dz), name, distance };
+      best = { x, z, heading: Math.atan2(dx, dz), name, distance, ...(ya !== undefined && yb !== undefined ? { y: ya + (yb - ya) * t } : {}) };
     }
   }
   return best;
