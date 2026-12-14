@@ -17,6 +17,8 @@ export interface PartDefinition {
   shadow?: boolean;
   opacity?: number;
   lift?: number;
+  /** A thin part drawn as one panel on the box's outer face: 2 triangles instead of 12. */
+  flat?: boolean;
 }
 
 /** The building:levels tag when valid, else the floors the height allows. */
@@ -54,9 +56,10 @@ export function wallsOf(ring: Point2[]): Wall[] {
   });
 }
 
-/** Materials and the unit box for one set of part definitions. Built once and shared by every chunk. */
+/** Materials and the unit shapes for one set of part definitions. Built once and shared by every chunk. */
 export interface PartMaterials<P extends string> {
   box: THREE.BoxGeometry;
+  panel: THREE.PlaneGeometry;
   materials: Record<P, THREE.MeshLambertMaterial>;
   definitions: Record<P, PartDefinition>;
 }
@@ -67,6 +70,8 @@ export function createPartMaterials<P extends string>(definitions: Record<P, Par
     const def = definitions[name];
     const material = new THREE.MeshLambertMaterial(def.map ? { map: def.map } : { color: def.color });
     if (def.opacity) Object.assign(material, { transparent: true, opacity: def.opacity, depthWrite: false });
+    // A see-through panel is also looked at from behind; one pass, so it stays one draw call.
+    if (def.opacity && def.flat) Object.assign(material, { side: THREE.DoubleSide, forceSinglePass: true });
     if (def.lift) {
       material.emissiveIntensity = def.lift;
       if (def.map) {
@@ -78,10 +83,10 @@ export function createPartMaterials<P extends string>(definitions: Record<P, Par
     }
     materials[name] = material;
   }
-  return { box: new THREE.BoxGeometry(1, 1, 1), materials, definitions };
+  return { box: new THREE.BoxGeometry(1, 1, 1), panel: new THREE.PlaneGeometry(1, 1), materials, definitions };
 }
 
-/** Collects unit boxes per part type for one chunk, then turns each type into one instanced mesh. */
+/** Collects unit boxes or panels per part type for one chunk, then turns each type into one instanced mesh. */
 export function createPartStore<P extends string>(kit: PartMaterials<P>) {
   const names = Object.keys(kit.definitions) as P[];
   const parts = Object.fromEntries(names.map(name => [name, [] as THREE.Matrix4[]])) as Record<P, THREE.Matrix4[]>;
@@ -93,10 +98,22 @@ export function createPartStore<P extends string>(kit: PartMaterials<P>) {
     /** Lifts every part placed from now on by `y`, for a building seated on sloping ground. */
     setBase(y: number): void { base = y; },
 
-    /** A unit box sized and placed in the wall's frame: `along` the wall, at height `y`, `out` from its face. */
+    /** A part sized and placed in the wall's frame: `along` the wall, at height `y`, `out` from its face. */
     place(part: P, w: Wall, along: number, y: number, out: number, sizeU: number, sizeV: number, sizeW: number): void {
-      matrix.makeBasis(u.set(w.ux, 0, w.uz), UP, n.set(w.nx, 0, w.nz)).scale(size.set(sizeU, sizeV, sizeW));
-      matrix.setPosition(w.ax + w.ux * along + w.nx * out, y + base, w.az + w.uz * along + w.nz * out);
+      u.set(w.ux, 0, w.uz);
+      n.set(w.nx, 0, w.nz);
+      let face = out;
+      if (!kit.definitions[part].flat) {
+        matrix.makeBasis(u, UP, n).scale(size.set(sizeU, sizeV, sizeW));
+      } else if (sizeU >= sizeW) {
+        matrix.makeBasis(u, UP, n).scale(size.set(sizeU, sizeV, 1));
+        face += sizeW / 2;
+      } else {
+        // Thin along the wall, like a balcony's side railing: the panel stands out from the wall.
+        matrix.makeBasis(n, UP, u.negate()).scale(size.set(sizeW, sizeV, 1));
+        u.negate();
+      }
+      matrix.setPosition(w.ax + w.ux * along + w.nx * face, y + base, w.az + w.uz * along + w.nz * face);
       parts[part].push(matrix.clone());
     },
 
@@ -108,7 +125,7 @@ export function createPartStore<P extends string>(kit: PartMaterials<P>) {
         const def = kit.definitions[name], list = parts[name];
         if (!list.length) continue;
 
-        const mesh = new THREE.InstancedMesh(kit.box, kit.materials[name], list.length);
+        const mesh = new THREE.InstancedMesh(def.flat ? kit.panel : kit.box, kit.materials[name], list.length);
         list.forEach((m, i) => mesh.setMatrixAt(i, m));
         mesh.instanceMatrix.needsUpdate = true;
         mesh.frustumCulled = false; // each mesh spans the chunk

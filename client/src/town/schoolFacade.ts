@@ -32,8 +32,8 @@ export function createSchoolFacadeKit(): SchoolFacadeKit {
     render:   { color: 0xdcdedb, shadow: true, lift: 0.34 },
     green:    { color: 0x1f8a45, lift: 0.14 },
     charcoal: { color: 0x565c60, lift: 0.14 },
-    ribbon:   { map: ribbonTexture(), lift: 0.3 },
-    trio:     { map: trioTexture(), lift: 0.3 },
+    ribbon:   { map: ribbonTexture(), lift: 0.3, flat: true },
+    trio:     { map: trioTexture(), lift: 0.3, flat: true },
   };
   const partMaterials = createPartMaterials(definitions);
 

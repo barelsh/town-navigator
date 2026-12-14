@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Position } from 'geojson';
 import type { BuildingFeature, TownFeature } from '@town-navigator/shared';
-import { MIN_FACADE_FLOORS, type ApartmentFacadeKit } from './apartmentFacade.ts';
+import { type ApartmentFacadeKit } from './apartmentFacade.ts';
 import { floorCount, hashId } from './facadeKit.ts';
 import { createBuildingBatch } from './buildingBatch.ts';
 import type { BuildingMaterialKit } from './buildingMaterials.ts';
@@ -134,7 +134,7 @@ export function addBuildings(
     const color = new THREE.Color(GROUP_COLORS[group]).multiplyScalar(shade);
     const [roofColor, wallColor] = blockColors(color);
     const floors = floorCount(feature.properties, height);
-    const hasFacade = feature.properties.building === 'apartments' && floors >= MIN_FACADE_FLOORS;
+    const hasFacade = feature.properties.building === 'apartments';
     const isSchool = feature.properties.building === 'school';
     const wallMaterial = isSchool ? kit.schools.wallMaterial : hasFacade ? kit.apartments.wallMaterial : null;
     if (house) {

@@ -3,8 +3,6 @@ import { createPartMaterials, createPartStore, hashId, wallsOf, windOutward, typ
 import { bayTexture, louvreTexture, punchedTexture, stoneTexture, woodTexture } from './facadeTextures.ts';
 import { pointInRing, type Point2 } from './geometry.ts';
 
-export const MIN_FACADE_FLOORS = 2;
-
 const MODULE_WIDTH = 3.6, END_MARGIN = 0.5, MIN_WALL = 2.8; // meters
 const BALCONY_LENGTH = 3.6, BALCONY_DEPTH = 1.4, RAIL_HEIGHT = 1.05, MIN_BALCONY_WALL = 4.5; // meters
 const MAX_BALCONIES = 2;
@@ -54,11 +52,11 @@ export function createApartmentFacadeKit(): ApartmentFacadeKit {
   });
   const definitions: Record<PartName, PartDefinition> = {
     stone:   { color: 0xf0e8d8, shadow: true, lift: STONE_LIFT },
-    bay:     { map: bayTexture(), lift: PANEL_LIFT },
-    punched: { map: punchedTexture(), lift: PANEL_LIFT },
-    wood:    { map: woodTexture(), lift: PANEL_LIFT },
-    louvre:  { map: louvreTexture(), lift: PANEL_LIFT },
-    railing: { color: 0xd6edf3, opacity: 0.2 },
+    bay:     { map: bayTexture(), lift: PANEL_LIFT, flat: true },
+    punched: { map: punchedTexture(), lift: PANEL_LIFT, flat: true },
+    wood:    { map: woodTexture(), lift: PANEL_LIFT, flat: true },
+    louvre:  { map: louvreTexture(), lift: PANEL_LIFT, flat: true },
+    railing: { color: 0xd6edf3, opacity: 0.2, flat: true },
   };
   const partMaterials = createPartMaterials(definitions);
 
