@@ -20,6 +20,9 @@
 // `heights`: a 10 m grid of ground heights with a 1-post ring around it (see
 // dem.js). The index gets the town's range and each tile's min and max.
 //
+// When npm run survey has also fetched the town's survey into data/survey/, the
+// heights are the two merged (survey.js).
+//
 // With the DEM present, every bridge and tunnel piece also gets `@grade` (grade.js): the chain's ground heights at its two
 // ends, so the client can run the deck straight between them instead of draping it over the valley.
 
@@ -30,6 +33,7 @@ const { clipPolygon, boundsOf } = require('./clip.js');
 const { isTreePoint } = require('./surfaceRules.js');
 const { DEM_MARGIN, SOURCE: DEM_SOURCE, STEP: DEM_STEP, openTownDem, bakeHeights, encodeHeights, innerRange, toLonLat } = require('./dem.js');
 const { GRADE_TAG, gradeKind, buildGradeChains, gradeString } = require('./grade.js');
+const { openTownSurvey, openMergedDem } = require('./survey.js');
 
 const DATA_DIR = path.join(__dirname, '..');
 const TILES_DIR = path.join(DATA_DIR, 'tiles');
@@ -311,12 +315,33 @@ function gradeChains(source, dem) {
   return buildGradeChains(ways, groundAt);
 }
 
+// How many of the posts inside the town's bbox are the survey's, blended, or corrected FABDEM. The tiles
+// reach further, to the edges of their grid cells, where there is no town and no survey.
+function surveySummary(survey, [minX, minY, maxX, maxY]) {
+  const count = { survey: 0, blend: 0, fabdem: 0 };
+  let posts = 0;
+  for (let y = Math.ceil(minY / DEM_STEP) * DEM_STEP; y <= maxY; y += DEM_STEP) {
+    for (let x = Math.ceil(minX / DEM_STEP) * DEM_STEP; x <= maxX; x += DEM_STEP) {
+      count[survey.zoneAt(x, y)]++;
+      posts++;
+    }
+  }
+  const share = (zone) => `${(100 * count[zone] / posts).toFixed(1)}%`;
+  const { rows, points, olderDropped, median } = survey.stats;
+  return `Survey: ${points} points from ${rows} rows (${olderDropped} old ones near newer dropped), median ${median >= 0 ? '+' : ''}${median.toFixed(2)} m over ${DEM_SOURCE}
+  posts in the town's bbox: ${share('survey')} survey, ${share('blend')} blend, ${share('fabdem')} corrected ${DEM_SOURCE}`;
+}
+
 function main() {
   const { town, size } = parseArgs(process.argv.slice(2));
   const { source, fileName } = readSource(town);
   const junctions = buildJunctions(source);
   const hasNodeIds = junctions.some((j) => j.id !== null);
-  const { dem, missing } = openTownDem(source.origin, source.bbox, DEM_MARGIN);
+  const { dem: fabdem, missing } = openTownDem(source.origin, source.bbox, DEM_MARGIN);
+  // The town's survey, when npm run survey has fetched one, corrects the DEM.
+  const survey = fabdem ? openTownSurvey(town, { origin: source.origin, bbox: source.bbox, dem: fabdem }) : null;
+  const dem = survey ? openMergedDem(fabdem, survey, source.origin) : fabdem;
+  const demSource = survey ? `${survey.source} + ${DEM_SOURCE}` : DEM_SOURCE;
   const graded = dem ? gradeChains(source, dem) : null;
   const { tiles, stats } = assign(source, size, graded?.grades);
   for (const junction of junctions) {
@@ -385,7 +410,7 @@ function main() {
     maxTy: Math.max(...entries.map((t) => t.ty)),
   };
   const heightsSummary = dem && {
-    source: DEM_SOURCE,
+    source: demSource,
     step: DEM_STEP,
     min: round(Math.min(...index.map((t) => t.minHeight))),
     max: round(Math.max(...index.map((t) => t.maxHeight))),
@@ -421,7 +446,9 @@ function main() {
     console.log(`  coordinate matching would find ${byCoords.junctions} (dead ends: ${byCoords.deadEnds})`);
   }
   if (dem) {
-    console.log(`Heights: ${DEM_SOURCE}, ${DEM_STEP} m posts, ${heightsSummary.min.toFixed(1)} to ${heightsSummary.max.toFixed(1)} m`);
+    console.log(`Heights: ${demSource}, ${DEM_STEP} m posts, ${heightsSummary.min.toFixed(1)} to ${heightsSummary.max.toFixed(1)} m`);
+    if (survey) console.log(surveySummary(survey, source.bbox));
+    else console.log(`Survey: none for ${town}`);
     const { chains, bridges, tunnels, fallbacks } = graded.stats;
     console.log(`Graded: ${chains} chains (${bridges} bridges, ${tunnels} tunnels), ${fallbacks} branching fallbacks`);
   } else {

@@ -12,6 +12,9 @@ data/tiles/
 # Downloaded by npm run dem
 data/dem/
 
+# Downloaded by npm run survey
+data/survey/
+
 # Debug logs saved by the L key in development
 logs/
 

@@ -142,6 +142,12 @@ function toLonLat(origin, x, y) {
   return [origin.lon + x / mLon, origin.lat + y / M_LAT];
 }
 
+/** Lon/lat to town meters: the exact inverse of toLonLat. */
+function toTownMeters(origin, lon, lat) {
+  const mLon = M_LAT * Math.cos(origin.lat * Math.PI / 180);
+  return [(lon - origin.lon) * mLon, (lat - origin.lat) * M_LAT];
+}
+
 /** The 1° cells ("N32E034") covering the town's bbox grown by margin meters. */
 function cellsFor(origin, [minX, minY, maxX, maxY], margin) {
   const [lonA, latA] = toLonLat(origin, minX - margin, minY - margin);
@@ -214,7 +220,7 @@ function innerRange(posts, values) {
 }
 
 module.exports = {
-  DEM_DIR, DEM_MARGIN, SOURCE, STEP, RING,
-  readCog, openDem, openTownDem, toLonLat, cellsFor, cellName, cellFile,
+  DEM_DIR, DEM_MARGIN, SOURCE, STEP, RING, M_LAT,
+  readCog, openDem, openTownDem, toLonLat, toTownMeters, cellsFor, cellName, cellFile,
   bakeHeights, encodeHeights, decodeHeights, innerRange, catmullRom: cr,
 };
