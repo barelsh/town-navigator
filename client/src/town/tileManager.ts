@@ -5,7 +5,9 @@ import { LOAD_RADIUS, MAX_IN_FLIGHT, UNLOAD_RADIUS } from '../config.ts';
 import type { Appearance } from './buildings.ts';
 import type { Obstacle } from './collision.ts';
 import { createRoadGraph, type RoadGraph, type WorldJunction } from './roadGraph.ts';
-import { deckOf, type StreetSegment } from './roads.ts';
+import { deckUnder, underDeck } from './bridgeParts.ts';
+import type { Fence } from './fences.ts';
+import type { BridgeDeck, StreetSegment } from './roads.ts';
 import { ceilingOf, floorOf, type Bore } from './tunnels.ts';
 import { buildChunk, type GroundDetail, type TownChunk, type TownKit } from './townChunk.ts';
 
@@ -34,8 +36,10 @@ export interface TownTiles {
   surfaceAt(x: number, z: number, nearY?: number): number;
   /** The tunnels in the 3 x 3 around the car's tile, or around a point. None with Heights off. */
   boresNear(point?: XZ): Bore[];
-  /** The arch over a point in a tunnel, or just outside its portals, for a car at height y. Undefined elsewhere. */
-  tunnelCeilingAt(x: number, z: number, y: number): number | undefined;
+  /** The parapets and guardrails in the same tiles. None with Heights off. */
+  fencesNear(point?: XZ): Fence[];
+  /** What is over a point in a tunnel or under a bridge, or just outside, for a car at height y. Undefined elsewhere. */
+  ceilingAt(x: number, z: number, y: number): number | undefined;
   /** The highest ground in the 3 x 3 tiles around the car, meters above the datum (from the index). 0 when Heights is off. */
   highestGroundNear(): number;
   /** Road graph over the 3 x 3 around the car's tile. Built on first use, cached until the tiles change. */
@@ -86,7 +90,8 @@ export function createWholeTown(
     segmentsNear: () => chunk.segments,
     surfaceAt: () => 0, // no heights in whole-town mode
     boresNear: () => [],
-    tunnelCeilingAt: () => undefined,
+    fencesNear: () => [],
+    ceilingAt: () => undefined,
     highestGroundNear: () => 0,
     roadGraphNear: () => (graph ??= createRoadGraph(chunk.segments, [])), // no junctions: no zones
     setAppearance: a => chunk.setAppearance(a),
@@ -103,7 +108,7 @@ export function createWholeTown(
 // ---------------------------------------------------------------------------------------------
 // Tile streaming.
 
-interface Nearby { obstacles: Obstacle[]; segments: StreetSegment[]; junctions: WorldJunction[]; graded: StreetSegment[]; bores: Bore[] }
+interface Nearby { obstacles: Obstacle[]; segments: StreetSegment[]; junctions: WorldJunction[]; bores: Bore[]; decks: BridgeDeck[]; fences: Fence[] }
 
 interface Entry extends TileKey {
   key: string;
@@ -145,7 +150,7 @@ export function createTileManager(
   const occluders: THREE.Mesh[] = [];
   const manager: TownTiles = {
     index, pickTargets, occluders, tallestBuilding: 0,
-    update, ensureLoaded, obstaclesNear, segmentsNear, surfaceAt, boresNear, tunnelCeilingAt, highestGroundNear, roadGraphNear, onChange,
+    update, ensureLoaded, obstaclesNear, segmentsNear, surfaceAt, boresNear, fencesNear, ceilingAt, highestGroundNear, roadGraphNear, onChange,
     setAppearance(next) {
       appearance = next;
       for (const entry of entries.values()) entry.chunk?.setAppearance(next);
@@ -264,7 +269,7 @@ export function createTileManager(
   }
 
   function makeChunk(entry: Entry, tile: TownTile): TownChunk {
-    return buildChunk(kit, tile.features, appearance, ground, tile.junctions, tile.heights, { tx: entry.tx, ty: entry.ty, size });
+    return buildChunk(kit, tile.features, appearance, ground, tile.junctions, tile.heights, { tx: entry.tx, ty: entry.ty, size }, tile.earthworks);
   }
 
   function addChunk(entry: Entry, chunk: TownChunk): void {
@@ -370,14 +375,15 @@ export function createTileManager(
       obstacles: chunks.flatMap(c => c.obstacles),
       segments,
       junctions: chunks.flatMap(c => c.junctions),
-      graded: segments.filter(s => s.ya !== undefined && !s.inBore), // bridge decks, a few hundred at most
       bores: chunks.flatMap(c => c.bores),
+      decks: chunks.flatMap(c => c.decks),
+      fences: chunks.flatMap(c => c.fences),
     };
   }
 
   function nearbyOf(point?: XZ): Nearby {
     if (point) return join(tileAt(point));
-    if (!car) return { obstacles: [], segments: [], junctions: [], graded: [], bores: [] };
+    if (!car) return { obstacles: [], segments: [], junctions: [], bores: [], decks: [], fences: [] };
     return (nearby ??= join(car));
   }
 
@@ -401,8 +407,14 @@ export function createTileManager(
     return nearbyOf(point).bores;
   }
 
-  function tunnelCeilingAt(x: number, z: number, y: number): number | undefined {
-    return ceilingOf(boresNear(), x, z, y);
+  function fencesNear(point?: XZ): Fence[] {
+    return nearbyOf(point).fences;
+  }
+
+  function ceilingAt(x: number, z: number, y: number): number | undefined {
+    const { bores, decks } = nearbyOf();
+    const arch = ceilingOf(bores, x, z, y), deck = underDeck(decks, x, z, y);
+    return arch === undefined || deck === undefined ? arch ?? deck : Math.min(arch, deck);
   }
 
   function highestGroundNear(): number {
@@ -421,18 +433,9 @@ export function createTileManager(
     const ground = kit.ground.heightAt(x, z);
     if (nearY === undefined || !kit.ground.enabled) return ground;
     let best = ground;
-    const { graded, bores } = nearbyOf();
-    for (const bore of bores) {
-      const y = floorOf(bore, x, z);
+    const { decks, bores } = nearbyOf();
+    for (const y of [...bores.map(bore => floorOf(bore, x, z)), deckUnder(decks, x, z, nearY)]) {
       if (y !== undefined && Math.abs(y - nearY) < Math.abs(best - nearY)) best = y;
-    }
-    for (const s of graded) {
-      const dx = s.bx - s.ax, dz = s.bz - s.az, length2 = dx * dx + dz * dz;
-      if (length2 === 0) continue;
-      const t = Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / length2));
-      if (Math.hypot(x - (s.ax + t * dx), z - (s.az + t * dz)) > s.halfWidth) continue;
-      const y = deckOf(s, t);
-      if (Math.abs(y - nearY) < Math.abs(best - nearY)) best = y;
     }
     return best;
   }

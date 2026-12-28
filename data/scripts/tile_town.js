@@ -25,6 +25,9 @@
 //
 // With the DEM present, every bridge and tunnel piece also gets `@grade` (grade.js): the chain's ground heights at its two
 // ends, so the client can run the deck straight between them instead of draping it over the valley.
+//
+// Bridges without enough room over what they cross are lifted and what runs under them is lowered (earthworks.js): bridge
+// pieces get `@lift`, and every tile an embankment or a cutting touches lists it in `earthworks`.
 
 const fs = require('fs');
 const path = require('path');
@@ -33,11 +36,13 @@ const { clipPolygon, boundsOf } = require('./clip.js');
 const { isTreePoint } = require('./surfaceRules.js');
 const { DEM_MARGIN, SOURCE: DEM_SOURCE, STEP: DEM_STEP, openTownDem, bakeHeights, encodeHeights, innerRange, toLonLat } = require('./dem.js');
 const { GRADE_TAG, gradeKind, buildGradeChains, gradeString } = require('./grade.js');
+const { LIFT_TAG, buildEarthworks, earthworkBox, liftString } = require('./earthworks.js');
 const { openTownSurvey, openMergedDem } = require('./survey.js');
 
 const DATA_DIR = path.join(__dirname, '..');
 const TILES_DIR = path.join(DATA_DIR, 'tiles');
 const DEFAULT_TILE_SIZE = 500;
+const WORK_MARGIN = 15; // meters around a tile whose earthworks it lists too: roads overhang its border
 
 // Same rules as VALID_TOWN_ID and townFileName in server/src/services/townStore.ts
 // (plain JS can't import the TypeScript).
@@ -229,7 +234,7 @@ function readSource(town) {
   return { source, fileName };
 }
 
-function assign(source, size, grades = new Map()) {
+function assign(source, size, grades = new Map(), lifts = new Map()) {
   const tiles = new Map(); // "tx,ty" -> { tx, ty, features }
   const put = (key, feature) => {
     const id = `${key.tx},${key.ty}`;
@@ -273,7 +278,11 @@ function assign(source, size, grades = new Map()) {
       const pieces = splitLine(geometry.coordinates, size);
       stats.pieces += pieces.length;
       const grade = grades.get(feature.id);
-      const withGrade = (piece) => (grade ? { [GRADE_TAG]: gradeString(grade, piece.start) } : {});
+      const lift = lifts.get(feature.id);
+      const withGrade = (piece) => ({
+        ...(grade ? { [GRADE_TAG]: gradeString(grade, piece.start) } : {}),
+        ...(lift ? { [LIFT_TAG]: liftString(lift, piece.start, length(piece.coords)) } : {}),
+      });
       if (pieces.length === 1 && pieces[0].coords.length === geometry.coordinates.length) {
         // inside one tile: written unchanged, but for the grade
         put(pieces[0].key, grade ? { ...feature, properties: { ...feature.properties, ...withGrade(pieces[0]) } } : feature);
@@ -298,21 +307,24 @@ function assign(source, size, grades = new Map()) {
 }
 
 // Grades for every bridge and tunnel of the town: the DEM's ground height at the two ends of each chain.
-function gradeChains(source, dem) {
+function gradeChains(source, groundAt) {
   const ways = source.features
     .filter((f) => f.geometry?.type === 'LineString' && f.id !== undefined && gradeKind(f.properties))
     .map((f) => ({ id: f.id, kind: gradeKind(f.properties), layer: f.properties.layer, coords: f.geometry.coordinates, nodes: f.osm?.nodes }));
+  return buildGradeChains(ways, groundAt);
+}
+
+function drawnGround(source, dem) {
   // The ground the client draws: the DEM's 10 m posts (whole centimeters), interpolated on the same two triangles per
   // cell as the terrain mesh and heightAt (client/src/scene/heightField.ts), so a deck starts exactly on the road's ground.
   const post = (i, j) => Math.round(dem.heightAt(...toLonLat(source.origin, i * DEM_STEP, j * DEM_STEP)) * 100) / 100;
-  const groundAt = (x, y) => {
+  return (x, y) => {
     const fx = x / DEM_STEP, fy = y / DEM_STEP, i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
     const p00 = post(i, j), p11 = post(i + 1, j + 1);
     return u >= v
       ? p00 + u * (post(i + 1, j) - p00) + v * (p11 - post(i + 1, j))
       : p00 + v * (post(i, j + 1) - p00) + u * (p11 - post(i, j + 1));
   };
-  return buildGradeChains(ways, groundAt);
 }
 
 // How many of the posts inside the town's bbox are the survey's, blended, or corrected FABDEM. The tiles
@@ -342,8 +354,10 @@ function main() {
   const survey = fabdem ? openTownSurvey(town, { origin: source.origin, bbox: source.bbox, dem: fabdem }) : null;
   const dem = survey ? openMergedDem(fabdem, survey, source.origin) : fabdem;
   const demSource = survey ? `${survey.source} + ${DEM_SOURCE}` : DEM_SOURCE;
-  const graded = dem ? gradeChains(source, dem) : null;
-  const { tiles, stats } = assign(source, size, graded?.grades);
+  const groundAt = dem ? drawnGround(source, dem) : null;
+  const graded = dem ? gradeChains(source, groundAt) : null;
+  const works = dem ? buildEarthworks(source.features, graded.grades, groundAt) : null;
+  const { tiles, stats } = assign(source, size, graded?.grades, works?.lifts);
   for (const junction of junctions) {
     const key = tileOf([junction.x, junction.y], size);
     const id = `${key.tx},${key.ty}`;
@@ -363,6 +377,15 @@ function main() {
       const { posts, values } = bakeHeights(dem, source.origin, [tile.tx * size, tile.ty * size], size);
       tile.heights = encodeHeights(posts, values);
       tile.range = innerRange(posts, values);
+    }
+    for (const work of works.earthworks) {
+      const [minX, minY, maxX, maxY] = earthworkBox(work);
+      for (let tx = Math.floor((minX - WORK_MARGIN) / size); tx * size <= maxX + WORK_MARGIN; tx++) {
+        for (let ty = Math.floor((minY - WORK_MARGIN) / size); ty * size <= maxY + WORK_MARGIN; ty++) {
+          const tile = tiles.get(`${tx},${ty}`);
+          if (tile) (tile.earthworks ??= []).push(work);
+        }
+      }
     }
   }
 
@@ -388,6 +411,7 @@ function main() {
       features: tile.features,
       junctions: tile.junctions ?? [],
       ...(tile.heights ? { heights: tile.heights } : {}),
+      ...(tile.earthworks ? { earthworks: tile.earthworks } : {}),
     })}\n`;
     fs.writeFileSync(path.join(outDir, `${name}.geojson`), body);
     const count = { buildings: 0, roads: 0, other: 0, surfaces: 0, water: 0, trees: 0 };
@@ -451,6 +475,9 @@ function main() {
     else console.log(`Survey: none for ${town}`);
     const { chains, bridges, tunnels, fallbacks } = graded.stats;
     console.log(`Graded: ${chains} chains (${bridges} bridges, ${tunnels} tunnels), ${fallbacks} branching fallbacks`);
+    const short = works.crossings.filter((c) => c.cut > 0), of = (kind) => short.filter((c) => c.under.kind === kind).length;
+    const count = (mode) => works.earthworks.filter((e) => e.mode === mode).length;
+    console.log(`Earthworks: ${short.length} crossings (${of('road')} road, ${of('path')} path, ${of('water')} stream), ${count('fill')} fills, ${count('cut')} cuts`);
   } else {
     console.log(`No heights: run npm run dem -- ${town} (missing ${missing.map((file) => path.basename(file)).join(', ')})`);
   }

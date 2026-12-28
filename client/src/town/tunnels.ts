@@ -384,10 +384,10 @@ export interface ChunkTunnels {
   dispose(): void;
 }
 
-type V3 = [x: number, y: number, z: number];
+export type V3 = [x: number, y: number, z: number];
 
 /** Collects triangles with a normal and a color per vertex, wound to face along their normals. */
-class Batch {
+export class Batch {
   position: number[] = [];
   normal: number[] = [];
   color: number[] = [];

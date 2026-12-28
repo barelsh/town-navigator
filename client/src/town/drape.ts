@@ -1,4 +1,4 @@
-import { COVER_CELL, type Cover, type HeightField, type RampFace } from '../scene/heightField.ts';
+import { COVER_CELL, FINE_CELL, type Cover, type HeightField, type RampFace } from '../scene/heightField.ts';
 
 /** The terrain's cell size. Cells are global (multiples of 10 m from the origin), which lines up with the 500 m tile grid. */
 const CELL = 10;
@@ -67,6 +67,22 @@ export function cutToCells(tri: P[], emit: (piece: P[]) => void, step = CELL): v
 }
 
 /**
+ * Cuts a convex piece to the finer cells the ground has under covers: 2.5 m, and 1.25 m where one of them needs it.
+ * Emits every piece with the covers that heightAt looks at there.
+ */
+export function cutToCover(piece: P[], emit: (piece: P[], covers: Cover[]) => void, field: Pick<HeightField, 'coversIn'>): void {
+  cutToCells(piece, half => {
+    // The cell the piece is in, not the piece's own bounds: heightAt decides per cell.
+    let x = 0, n = 0;
+    for (const p of half) { x += p[0] / half.length; n += p[1] / half.length; }
+    const x0 = Math.floor(x / COVER_CELL) * COVER_CELL, n0 = Math.floor(n / COVER_CELL) * COVER_CELL;
+    const covers = field.coversIn(x0, -n0 - COVER_CELL, x0 + COVER_CELL, -n0);
+    if (covers.some(c => c.fine)) cutToCells(half, fine => emit(fine, covers), FINE_CELL);
+    else emit(half, covers);
+  }, COVER_CELL);
+}
+
+/**
  * Cuts a small convex piece where a tunnel makes the ground step: along the portals that cross it and around the ramps in
  * front of them. Emits every part with its center: the hint that tells heightAt which side its corners belong to.
  */
@@ -86,6 +102,9 @@ export function splitAtSeams(piece: P[], covers: Cover[], emit: (piece: P[], cen
   for (const { ramps } of covers) {
     for (const face of ramps) parts = parts.flatMap(part => splitAtFace(part, face));
   }
+  if (covers.some(c => c.cut)) { // the ground steps around a fill's core only where a cut meets it
+    for (const { holds } of covers) for (const hold of holds ?? []) parts = parts.flatMap(part => splitAtPiece(part, hold.map(([x, z]): P => [x, -z])));
+  }
   for (const part of parts) {
     let x = 0, n = 0;
     for (const p of part) { x += p[0]; n += p[1]; }
@@ -94,16 +113,18 @@ export function splitAtSeams(piece: P[], covers: Cover[], emit: (piece: P[], cen
 }
 
 /** The part of a convex piece on a ramp's triangle, and the convex parts around it. */
-function splitAtFace(piece: P[], face: RampFace): P[][] {
-  const xs = face.map(p => p.x), ns = face.map(p => -p.z);
+const splitAtFace = (piece: P[], face: RampFace) => splitAtPiece(piece, face.map((p): P => [p.x, -p.z]));
+
+/** The same for any convex piece. */
+function splitAtPiece(piece: P[], corners: P[]): P[][] {
+  const xs = corners.map(p => p[0]), ns = corners.map(p => p[1]);
   if (piece.every(p => p[0] <= Math.min(...xs)) || piece.every(p => p[0] >= Math.max(...xs))
     || piece.every(p => p[1] <= Math.min(...ns)) || piece.every(p => p[1] >= Math.max(...ns))) return [piece];
-  const corners: P[] = face.map(p => [p.x, -p.z]);
-  if (area(corners) < 0) corners.reverse();
+  if (area(corners) < 0) corners = [...corners].reverse();
   const out: P[][] = [];
   let inside = piece;
-  for (let k = 0; k < 3; k++) {
-    const a = corners[k], b = corners[(k + 1) % 3], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  for (let k = 0; k < corners.length; k++) {
+    const a = corners[k], b = corners[(k + 1) % corners.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const within = (p: P) => ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / length;
     const rest = dedupe(clip(inside, p => -within(p)));
     if (rest.length >= 3 && Math.abs(area(rest)) > MIN_SEAM_AREA) out.push(rest);
@@ -148,7 +169,7 @@ export function drapeTriangles(flat: ArrayLike<number>, field: HeightField, lift
       const xs = piece.map(p => p[0]), ns = piece.map(p => p[1]);
       const covers = field.coversIn(Math.min(...xs), -Math.max(...ns), Math.max(...xs), -Math.min(...ns));
       if (!covers.length) lay(piece);
-      else cutToCells(piece, fine => splitAtSeams(fine, covers, lay), COVER_CELL);
+      else cutToCover(piece, (fine, near) => splitAtSeams(fine, near, lay), field);
     });
   }
   return { position, normal };

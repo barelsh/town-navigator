@@ -19,7 +19,7 @@ export interface CameraGround {
   highestNear(): number;
   /** True while the car is well below the ground over it: the chase camera then stays with the car. */
   carInTunnel(): boolean;
-  /** World height of the tunnel arch over a point, for a car at height y; undefined outside tunnels (TN-54). */
+  /** World height of the tunnel arch or the bridge deck over a point, for a car at height y; undefined elsewhere (TN-54, TN-55). */
   ceilingAt(x: number, z: number, y: number): number | undefined;
 }
 

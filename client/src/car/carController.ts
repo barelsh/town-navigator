@@ -8,6 +8,7 @@ import { applyHold, CAP_BRAKE, type DriveGuide, type Side } from './roadLock.ts'
 export const ACCEL = 14, BRAKE = 24, FRICTION = 6; // m/s²
 export const REVERSE_SHARE = 0.4; // reverse limit as a share of the speed limit
 export const KMH_PER_MPS = 3.6;
+const MAX_MOVE = 1; // meters between two collision tests: a fence is thin enough to be skipped in one fast frame
 export const TAP_MS = 250; // with Stick to roads: a steering key let go sooner is a tap, a longer hold is steering
 
 const SIDE_OF: Record<string, Side> = { KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right' };
@@ -34,8 +35,8 @@ export interface CarController {
 export function createCarController(
   model: CarModel,
   start: StartPosition,
-  /** How far into a building or past the town's edge the vehicle would be at this pose, in meters; 0 when clear. */
-  overlap: (x: number, z: number, heading: number) => number,
+  /** How far into a building or a fence, or past the town's edge, the vehicle would be at this pose and height, in meters; 0 when clear. */
+  overlap: (x: number, z: number, heading: number, y: number) => number,
   /** While active and locked, it places the car on the road each frame: steering and collision are skipped. */
   guide?: DriveGuide,
   /** The drivable height at a point near a level (TN-51); 0 when Heights is off. */
@@ -157,23 +158,32 @@ export function createCarController(
           guide.steerHeld(steer !== 0);
           if (steer === 0) steer = guide.autoSteer({ x: group.position.x, z: group.position.z, heading }, speed) ?? 0;
         }
-        const previousHeading = heading;
+        const start = heading;
         heading += steer * dt * 2.2 * THREE.MathUtils.clamp(speed / 8, -1, 1);
 
         forward.set(Math.sin(heading), 0, Math.cos(heading));
-        const previous = group.position.clone();
-        group.position.addScaledVector(forward, speed * dt);
-        group.rotation.y = heading;
-
-        // Compare whole poses, so turning into a wall counts as much as driving into it. A pose may overlap
-        // only if it is no deeper than the one before, which lets a car that overlaps (after a vehicle swap)
-        // drive out, and never lets it drive further in.
-        const now = overlap(group.position.x, group.position.z, heading);
-        if (now > 0 && now > overlap(previous.x, previous.z, previousHeading) + 1e-4) {
-          group.position.copy(previous);
-          heading = previousHeading;
+        const previous = group.position.clone(); // where the frame began, for the hold below
+        const turned = heading, steps = Math.max(1, Math.ceil(Math.abs(speed) * dt / MAX_MOVE));
+        let before = previous.clone(), beforeHeading = start;
+        for (let step = 1; step <= steps; step++) {
+          heading = start + (turned - start) * step / steps;
+          group.position.copy(before).addScaledVector(forward, speed * dt / steps);
           group.rotation.y = heading;
-          speed *= -0.3;
+
+          // Compare whole poses, so turning into a wall counts as much as driving into it. A pose may overlap
+          // only if it is no deeper than the one before, which lets a car that overlaps (after a vehicle swap)
+          // drive out, and never lets it drive further in.
+          const { x, z, y } = group.position;
+          const now = overlap(x, z, heading, y);
+          if (now > 0 && now > overlap(before.x, before.z, beforeHeading, y) + 1e-4) {
+            group.position.copy(before);
+            heading = beforeHeading;
+            group.rotation.y = heading;
+            speed *= -0.3;
+            break;
+          }
+          before = group.position.clone();
+          beforeHeading = heading;
         }
 
         if (guide?.active) {

@@ -118,3 +118,23 @@ export function deckAt(grade: Grade, d: number): number {
   const s = (grade.s0 + grade.dir * d) / grade.L;
   return grade.h0 + (grade.h1 - grade.h0) * Math.min(Math.max(s, 0), 1);
 }
+
+/** How far a bridge piece's deck rises over its straight grade: [meters along the piece, meters up], stamped as `@lift` (TN-55). */
+export type Lift = [d: number, dz: number][];
+
+/** The piece's lift, or null when it has none or it is malformed. */
+export function liftOf(tags: TownProperties): Lift | null {
+  const value = (tags as Record<string, unknown>)['@lift'];
+  if (typeof value !== 'string') return null;
+  const numbers = value.trim().split(/\s+/).map(Number);
+  if (numbers.length < 4 || numbers.length % 2 || !numbers.every(Number.isFinite)) return null;
+  return Array.from({ length: numbers.length / 2 }, (_, i): [number, number] => [numbers[2 * i], numbers[2 * i + 1]]);
+}
+
+/** The lift `d` meters along the piece, straight between its points. */
+export function liftAt(lift: Lift, d: number): number {
+  let i = 1;
+  while (i < lift.length - 1 && lift[i][0] < d) i++;
+  const [d0, z0] = lift[i - 1], [d1, z1] = lift[i];
+  return z0 + (z1 - z0) * (d1 === d0 ? 0 : Math.min(Math.max((d - d0) / (d1 - d0), 0), 1));
+}

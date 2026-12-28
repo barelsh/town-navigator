@@ -3,7 +3,7 @@ import type { RoadFeature, TownFeature } from '@town-navigator/shared';
 import type { Point2 } from './geometry.ts';
 import type { HeightField, Portal } from '../scene/heightField.ts';
 import { clip, drapeTriangles, type P } from './drape.ts';
-import { BRIDGE_SIDE_COLOR, MIN_DRIVABLE_LAYER, ROAD_LINE_Y, ROAD_RANK_GAP, deckAt, gradeKindOf, gradeOf, onewayOf, roadStyle, roadSurfaceY, type RoadStyle } from './roadStyles.ts';
+import { BRIDGE_SIDE_COLOR, MIN_DRIVABLE_LAYER, ROAD_LINE_Y, ROAD_RANK_GAP, deckAt, gradeKindOf, gradeOf, liftAt, liftOf, onewayOf, roadStyle, roadSurfaceY, type RoadStyle } from './roadStyles.ts';
 import { archOf, COVER_STEP, framesOf, SLAB, tunnelDeck, type BorePlan } from './tunnels.ts';
 import { createStreetLabels, type LabelKit, type StreetLabels } from './streetLabels.ts';
 
@@ -12,7 +12,7 @@ const DASH_LENGTH = 2.2;
 const DASH_SPACING = 5;
 const JOINT_SEGMENTS = 12;
 const DECK_STEP = 10;     // meters between the samples of a graded deck
-const BRIDGE_SIDE = 0.8;  // meters of side face under a bridge deck
+export const BRIDGE_SIDE = 0.8;  // meters: the thickness of a bridge deck
 
 export { ROAD_LINE_Y };
 
@@ -50,8 +50,19 @@ export interface StartPosition {
   y?: number;
 }
 
+/** A bridge piece's deck with Heights on: what its rails, piers and abutments stand on (TN-55). */
+export interface BridgeDeck {
+  points: DeckPoint[];
+  halfWidth: number;
+  /** The road surface above the points. The deck is BRIDGE_SIDE thick under it. */
+  surface: number;
+  /** Whether the first and last point are ends of the whole bridge. */
+  ends: [boolean, boolean];
+}
+
 export interface RoadNetwork {
   segments: StreetSegment[];
+  decks: BridgeDeck[];
   labels: StreetLabels;
   /** Removes the roads from the scene and frees their geometries. Kit materials stay. */
   dispose(): void;
@@ -111,12 +122,13 @@ export function addDisc(out: number[], x: number, z: number, radius: number): vo
 
 const GATE_TOLERANCE = 0.5; // meters between a road's end and the portal it runs into
 
-/** The part of flat triangles that lies in front of a portal. Keeps the winding. */
+/** The part of flat triangles that lies in front of a tunnel's portal, or behind a bridge's end. Keeps the winding. */
 function keepOutside(flat: number[], gate: Portal): number[] {
+  const sign = gate.abutment ? 1 : -1;
   const out: number[] = [];
   for (let k = 0; k + 8 < flat.length; k += 9) {
     const tri: P[] = [[flat[k], -flat[k + 2]], [flat[k + 3], -flat[k + 5]], [flat[k + 6], -flat[k + 8]]];
-    const kept = clip(tri, ([x, n]) => -((x - gate.x) * gate.dx + (-n - gate.z) * gate.dz));
+    const kept = clip(tri, ([x, n]) => sign * ((x - gate.x) * gate.dx + (-n - gate.z) * gate.dz));
     for (let c = 1; c + 1 < kept.length; c++) for (const [x, n] of [kept[0], kept[c], kept[c + 1]]) out.push(x, 0, -n);
   }
   return out;
@@ -168,7 +180,7 @@ function addLiftedDisc(out: number[], normals: number[], field: HeightField, x: 
 }
 
 /** One point of a graded deck's profile. */
-interface DeckPoint { x: number; z: number; y: number }
+export interface DeckPoint { x: number; z: number; y: number }
 
 /** Resamples a piece's points to at most `step` apart, with the deck's height (above the datum, the ground clamping it). */
 export function deckProfile(points: Point2[], height: (d: number, x: number, z: number) => number, step = DECK_STEP): DeckPoint[] {
@@ -262,6 +274,7 @@ export function addRoads(
   const field = kit.ground?.enabled ? kit.ground : undefined;
   const labels = createStreetLabels(parent, kit.labels);
   const segments: StreetSegment[] = [];
+  const decks: BridgeDeck[] = [];
   const buckets = new Map<string, SurfaceBucket>();
   const linePositions: number[] = [];
   const flatLines: number[] = []; // dashes near a tunnel's cover, still flat: cut to the ground like a road
@@ -289,6 +302,7 @@ export function addRoads(
     const bore = tunnels.boreOf.get(road);
     const grade = field ? bore?.grade ?? gradeOf(road.properties) : null; // a bore's grade also takes in its ramps
     const kind = gradeKindOf(road.properties);
+    const lift = grade && kind === 'bridge' ? liftOf(road.properties) : null; // over what it crosses (TN-55)
     const drivable = style.layer >= MIN_DRIVABLE_LAYER;
     let travelled = 0;
     let roadHeight: ((x: number, z: number) => number) | undefined = field && ((x, z) => field.heightAt(x, z)); // for labels
@@ -298,11 +312,12 @@ export function addRoads(
     const deckHeight = (d: number, x: number, z: number) => {
       const ground = field!.groundAt(x, z);
       if (kind === 'tunnel') return tunnelDeck(grade!, grade!.s0 + grade!.dir * d, ground + field!.datum, archOf(style.layer).crown + SLAB) - field!.datum;
-      return Math.max(deckAt(grade!, d) - field!.datum, ground);
+      return Math.max(deckAt(grade!, d) - field!.datum, ground) + (lift ? liftAt(lift, d) : 0);
     };
-    const deckStep = kind === 'tunnel' ? COVER_STEP : DECK_STEP; // a bore's points, so road and walkways bend together
+    const deckStep = kind === 'tunnel' || lift ? COVER_STEP : DECK_STEP; // a bore's points, so road and walkways bend together
 
-    // The portals this road runs up to: it stops there, instead of climbing onto the earth over the tunnel.
+    // The portals this road runs up to: it stops there, instead of climbing onto the earth over the tunnel, or, at the end of
+    // a bridge, hanging down over the edge of the embankment.
     const ends = [points[0], points[points.length - 1]];
     const gates = !field || (grade && kind) ? [] : ends.flatMap(([x, z]) => field.coversIn(x, z, x, z)
       .flatMap(c => c.portals.filter(p => Math.hypot(p.x - x, p.z - z) <= GATE_TOLERANCE)));
@@ -312,7 +327,7 @@ export function addRoads(
       const laid = deckProfile(points, deckHeight, deckStep);
       deck = laid;
       roadHeight = (x, z) => profileY(laid, x, z);
-      const edges = kind === 'tunnel' && laid.length > 1 ? framesOf(laid) : null; // mitred like the bore's walkways, so bends leave no gap
+      const edges = laid.length > 1 ? framesOf(laid) : null; // mitred like the bore's walkways and the bridge's rails, so bends leave no gap
       for (let i = 0; i + 1 < laid.length; i++) {
         const a = laid[i], b = laid[i + 1];
         if (a.x === b.x && a.z === b.z) continue;
@@ -324,12 +339,17 @@ export function addRoads(
         } else addSlopedQuad(bucket.fixed, a.x, a.y + surfaceY, a.z, b.x, b.y + surfaceY, b.z, halfWidth);
         pushFaceNormals(bucket.fixed, from, bucket.fixedNormals);
         if (kind === 'bridge') {
-          // Two vertical faces down the outer edges, 0.8 m deep.
-          const length = Math.hypot(b.x - a.x, b.z - a.z);
-          const sx = (b.z - a.z) / length * halfWidth, sz = -(b.x - a.x) / length * halfWidth;
+          // Two vertical faces down the outer edges, 0.8 m deep, and the underside between them.
+          const [f, g] = [edges![i], edges![i + 1]], top0 = a.y + surfaceY, top1 = b.y + surfaceY;
+          const at = (e: typeof f, side: number) => [e.at.x + e.nx * halfWidth * side, e.at.z + e.nz * halfWidth * side];
+          const [[lx0, lz0], [rx0, rz0], [lx1, lz1], [rx1, rz1]] = [at(f, 1), at(f, -1), at(g, 1), at(g, -1)];
+          const under0 = top0 - BRIDGE_SIDE, under1 = top1 - BRIDGE_SIDE, underside = sidePositions.length;
+          sidePositions.push(
+            lx0, under0, lz0, rx1, under1, rz1, rx0, under0, rz0,
+            lx0, under0, lz0, lx1, under1, lz1, rx1, under1, rz1);
+          pushFaceNormals(sidePositions, underside, sideNormals);
           for (const side of [1, -1]) {
-            const x0 = a.x + side * sx, z0 = a.z + side * sz, x1 = b.x + side * sx, z1 = b.z + side * sz;
-            const top0 = a.y + surfaceY, top1 = b.y + surfaceY;
+            const [x0, z0] = at(f, side), [x1, z1] = at(g, side);
             const first = sidePositions.length;
             sidePositions.push(
               x0, top0, z0, x0, top0 - BRIDGE_SIDE, z0, x1, top1 - BRIDGE_SIDE, z1,
@@ -337,6 +357,11 @@ export function addRoads(
             pushFaceNormals(sidePositions, first, sideNormals);
           }
         }
+      }
+      if (kind === 'bridge' && laid.length > 1) {
+        const total = points.slice(1).reduce((sum, [x, z], i) => sum + Math.hypot(x - points[i][0], z - points[i][1]), 0);
+        const isEnd = (d: number) => { const s = grade.s0 + grade.dir * d; return s < 0.1 || s > grade.L - 0.1; };
+        decks.push({ points: laid, halfWidth, surface: surfaceY, ends: [isEnd(0), isEnd(total)] });
       }
     } else if (field) {
       for (const [x, z] of points) {
@@ -368,7 +393,9 @@ export function addRoads(
         addQuad(quad, ax, az, bx, bz, halfWidth);
         const gate = gates.find(g => {
           const near = Math.min(Math.hypot(ax - g.x, az - g.z), Math.hypot(bx - g.x, bz - g.z));
-          const inward = Math.max((ax - g.x) * g.dx + (az - g.z) * g.dz, (bx - g.x) * g.dx + (bz - g.z) * g.dz);
+          const sign = g.abutment ? -1 : 1;
+          const inward = sign * [(ax - g.x) * g.dx + (az - g.z) * g.dz, (bx - g.x) * g.dx + (bz - g.z) * g.dz]
+            .reduce((p, q) => (sign * p > sign * q ? p : q));
           return near <= halfWidth + GATE_TOLERANCE && inward <= halfWidth; // else it leaves the portal over the hill
         });
         bucket.positions.push(...(gate ? keepOutside(quad, gate) : quad));
@@ -444,6 +471,7 @@ export function addRoads(
 
   return {
     segments,
+    decks,
     labels,
     dispose() {
       labels.dispose();

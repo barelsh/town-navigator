@@ -31,7 +31,7 @@ import type { Height } from './scene/lift.ts';
 import { addGround, createStage } from './scene/stage.ts';
 import { buildingInfo } from './town/buildingInfo.ts';
 import { createBuildingPicker } from './town/buildingPicker.ts';
-import { currentStreet, hitsVehicle, outsideDepth, vehicleOverlap } from './town/collision.ts';
+import { currentStreet, fenceOverlap, hitsVehicle, outsideDepth, vehicleOverlap } from './town/collision.ts';
 import { favoritesOf, fromWorld, loadSettings, saveFavorites, saveSettings, speedLimitOf, appearanceOf, groundOf, heightsOf, monitoringEnabled, roadLockOf, toWorld, townSettings, vehicleOf } from './settings/settingsStore.ts';
 import { findStart } from './town/roads.ts';
 import { createTileManager, createWholeTown, type TownTiles } from './town/tileManager.ts';
@@ -96,8 +96,9 @@ async function main(): Promise<void> {
       return graph;
     };
     const roadLock = createRoadLock({ onEvent: debugLog ? (kind, data) => debugLog.event(`lock.${kind}`, data) : undefined });
-    const car = createCarController(carModel, findStart(tiles.segmentsNear(target), target), (x, z, heading) =>
-      Math.max(vehicleOverlap(tiles.obstaclesNear(), x, z, heading, carModel.collision), outsideDepth(tiles.index.bbox, x, z)), {
+    const car = createCarController(carModel, findStart(tiles.segmentsNear(target), target), (x, z, heading, y) => Math.max(
+      vehicleOverlap(tiles.obstaclesNear(), x, z, heading, carModel.collision) + fenceOverlap(tiles.fencesNear(), x, z, heading, carModel.collision, y),
+      outsideDepth(tiles.index.bbox, x, z)), {
       get active() { return roadLock.active; },
       get mode() { return roadLock.mode; },
       get hold() { return roadLock.hold; },
@@ -120,7 +121,7 @@ async function main(): Promise<void> {
       heightAt: field.heightAt,
       highestNear: () => tiles.highestGroundNear(),
       // The car's surface is more than 3 m under the ground over it: it is in a tunnel.
-      ceilingAt: tiles.tunnelCeilingAt,
+      ceilingAt: tiles.ceilingAt,
       carInTunnel: () => field.enabled && field.heightAt(car.position.x, car.position.z) - car.position.y > 3,
     });
     followCamera.setChaseOffset(chaseOffset(carModel.spec));

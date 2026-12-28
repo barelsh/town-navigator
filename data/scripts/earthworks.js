@@ -1,0 +1,392 @@
+// Bridge separation (TN-55). A bridge needs room over what it crosses: 5.8 m from its road to a road below, 3.8 m to a path,
+// 2.3 m to a stream (the clearance plus a 0.8 m deck). Where the ground doesn't leave that much, the shortfall is made with
+// earth: over a road half of it lifts the bridge and half lowers the road, over a path or a stream all of it lowers that.
+//
+// Each lift and cut is a trapezoid: full height over the crossing, then a 6% ramp along every connected way (by node), so a
+// side road leaves an embankment or a cutting on a ramp too, and no two ways meet at different heights. A path only follows
+// the road it joins, at up to 35%: its own cutting never drags a road down. Where a lift and a cut overlap they add up.
+//
+// The result, per way: `@lift` for bridges (the deck is a mesh of its own) and earthworks for everything else.
+
+const LIFT_TAG = '@lift';
+const NEED = { road: 5.8, path: 3.8, water: 2.3 };
+const RAMP = 0.06, PATH_RAMP = 0.35;
+const SHOULDER = 1, SLOPE_RUN = 1.5;
+const STEP = 2.5;        // meters between an earthwork's points at most
+const KEEP = 15;         // meters of approach behind every bridge end that no cutting may undermine
+const MIN_SHORT = 0.05, MIN_DZ = 0.005;
+
+// Widths and layers as in ROAD_STYLES (client/src/town/roadStyles.ts) and WATERWAY_WIDTHS (water.ts); earthworks.test.js
+// keeps them in sync. Types not listed (e.g. proposed roads) are not drawn.
+const LANE_WIDTH = 3.5, DRIVABLE_LAYER = 3;
+const ROADS = {
+  motorway: [12, 7], trunk: [11, 7], primary: [10, 7], secondary: [9, 6], tertiary: [8, 6],
+  trunk_link: [5.5, 5], primary_link: [5.5, 5], secondary_link: [5.5, 5], tertiary_link: [5.5, 5],
+  residential: [6.5, 4], unclassified: [6, 4], road: [6, 4], living_street: [5, 4], service: [4, 3], track: [3, 2],
+  cycleway: [2.5, 1], pedestrian: [4, 0], footway: [2, 0], steps: [2, 0], path: [1.5, 0],
+};
+const WATERWAYS = { river: 8, canal: 4, stream: 3, drain: 1.5, ditch: 1.2 };
+
+const isSet = (v) => v !== undefined && v !== 'no';
+
+/** { kind: 'road' | 'path' | 'water', width } of a drawn way, or null. */
+function styleOf(tags) {
+  if (tags.highway) {
+    const style = Object.hasOwn(ROADS, tags.highway) ? ROADS[tags.highway] : null;
+    if (!style) return null;
+    const lanes = parseInt(tags.lanes ?? '', 10);
+    return { kind: style[1] >= DRIVABLE_LAYER ? 'road' : 'path', width: lanes > 0 ? lanes * LANE_WIDTH : style[0] };
+  }
+  const base = Object.hasOwn(WATERWAYS, tags.waterway ?? '') ? WATERWAYS[tags.waterway] : null;
+  if (!base || Number(tags.layer) < 0) return null;
+  const tagged = parseFloat(tags.width ?? '');
+  return { kind: 'water', width: Number.isFinite(tagged) ? Math.min(Math.max(tagged, 0.5), 30) : base };
+}
+
+function readWays(features) {
+  const ways = [];
+  for (const f of features) {
+    const tags = f.properties ?? {};
+    if (f.geometry?.type !== 'LineString' || f.id === undefined || isSet(tags.tunnel)) continue; // tunnels are TN-54's
+    const style = styleOf(tags);
+    if (!style) continue;
+    const coords = f.geometry.coordinates;
+    const bridge = Boolean(tags.highway) && isSet(tags.bridge);
+    const at = [0];
+    for (let i = 1; i < coords.length; i++) at.push(at[i - 1] + Math.hypot(coords[i][0] - coords[i - 1][0], coords[i][1] - coords[i - 1][1]));
+    const layer = Number(tags.layer);
+    ways.push({
+      id: String(f.id), kind: style.kind, half: style.width / 2, bridge, coords, at, length: at[at.length - 1],
+      layer: Number.isFinite(layer) && layer !== 0 ? layer : bridge ? 1 : 0,
+      keys: coords.map((c, i) => (f.osm?.nodes ? f.osm.nodes[i] : `${c[0]},${c[1]}`)),
+      box: [Math.min(...coords.map((c) => c[0])), Math.min(...coords.map((c) => c[1])), Math.max(...coords.map((c) => c[0])), Math.max(...coords.map((c) => c[1]))],
+    });
+  }
+  return ways;
+}
+
+const boxesTouch = (a, b, margin = 0) => a[0] <= b[2] + margin && a[2] >= b[0] - margin && a[1] <= b[3] + margin && a[3] >= b[1] - margin;
+
+/** Where two ways cross: the distance along each, and the point. */
+function intersections(a, b) {
+  const out = [];
+  for (let i = 1; i < a.coords.length; i++) {
+    const p = a.coords[i - 1], rx = a.coords[i][0] - p[0], ry = a.coords[i][1] - p[1];
+    for (let j = 1; j < b.coords.length; j++) {
+      const q = b.coords[j - 1], sx = b.coords[j][0] - q[0], sy = b.coords[j][1] - q[1];
+      const det = rx * sy - ry * sx;
+      if (Math.abs(det) < 1e-9) continue;
+      const t = ((q[0] - p[0]) * sy - (q[1] - p[1]) * sx) / det, u = ((q[0] - p[0]) * ry - (q[1] - p[1]) * rx) / det;
+      if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+      out.push({ x: p[0] + t * rx, y: p[1] + t * ry, sA: a.at[i - 1] + t * (a.at[i] - a.at[i - 1]), sB: b.at[j - 1] + u * (b.at[j] - b.at[j - 1]) });
+    }
+  }
+  return out;
+}
+
+/** Every place a bridge crosses a lower drawn way it shares no node with there. `short` is the missing height. */
+function findCrossings(ways, grades, groundAt) {
+  const out = [];
+  for (const bridge of ways) {
+    const g = bridge.bridge && grades.get(bridge.id);
+    if (!g) continue;
+    for (const under of ways) {
+      if (under === bridge || under.layer >= bridge.layer || !boxesTouch(bridge.box, under.box)) continue;
+      const shared = new Set(bridge.keys);
+      for (const hit of intersections(bridge, under)) {
+        if (under.keys.some((k, i) => shared.has(k) && Math.hypot(under.coords[i][0] - hit.x, under.coords[i][1] - hit.y) < 0.5)) continue;
+        const deck = g.h0 + (g.h1 - g.h0) * Math.min(Math.max((g.s0 + g.dir * hit.sA) / g.L, 0), 1);
+        const separation = Math.max(0, deck - groundAt(hit.x, hit.y));
+        const short = NEED[under.kind] - separation;
+        const lift = short <= MIN_SHORT ? 0 : under.kind === 'road' ? short / 2 : 0;
+        out.push({ bridge, under, ...hit, separation, short, lift, cut: short <= MIN_SHORT ? 0 : short - lift });
+      }
+    }
+  }
+  return out;
+}
+
+/** The ways of one kind joined at their nodes, for distances along them. */
+function network(ways) {
+  const edges = new Map(); // node -> [[node, meters]]
+  const members = new Map(); // node -> ways
+  const list = (map, k) => { if (!map.has(k)) map.set(k, []); return map.get(k); };
+  for (const w of ways) {
+    w.keys.forEach((k, i) => {
+      if (!list(members, k).includes(w)) members.get(k).push(w);
+      if (i === 0) return;
+      list(edges, w.keys[i - 1]).push([k, w.at[i] - w.at[i - 1]]);
+      list(edges, k).push([w.keys[i - 1], w.at[i] - w.at[i - 1]]);
+    });
+  }
+  /** Meters from the start nodes ([node, meters]) to every node within `limit`. */
+  const reach = (starts, limit) => {
+    const best = new Map(), open = starts.filter(([, d]) => d <= limit).map((s) => [...s]);
+    while (open.length) {
+      let least = 0;
+      for (let i = 1; i < open.length; i++) if (open[i][1] < open[least][1]) least = i;
+      const [[node, d]] = open.splice(least, 1);
+      if (best.has(node)) continue;
+      best.set(node, d);
+      for (const [next, l] of edges.get(node) ?? []) if (!best.has(next) && d + l <= limit) open.push([next, d + l]);
+    }
+    return best;
+  };
+  return { reach, members };
+}
+
+/** The vertices around distance s of a way, as starts for `reach`. */
+function startsAt(way, s) {
+  let i = 1;
+  while (i < way.at.length - 1 && way.at[i] < s) i++;
+  return [[way.keys[i - 1], s - way.at[i - 1]], [way.keys[i], way.at[i] - s]];
+}
+
+/** Distance from a source to the point s of a way, given the source's distances to the nodes. */
+function distanceAt(way, s, nodes, i) {
+  return Math.min((nodes.get(way.keys[i - 1]) ?? Infinity) + s - way.at[i - 1], (nodes.get(way.keys[i]) ?? Infinity) + way.at[i] - s);
+}
+
+/** A way's points at most STEP apart, its vertices included: { x, y, s, i } with i the segment's end vertex. */
+function densify(way, extra = []) {
+  const out = [];
+  for (let i = 1; i < way.coords.length; i++) {
+    const length = way.at[i] - way.at[i - 1], n = Math.max(1, Math.ceil(length / STEP));
+    const ss = Array.from({ length: n + 1 }, (_, k) => way.at[i - 1] + (length * k) / n);
+    for (const s of extra) if (s > way.at[i - 1] && s < way.at[i]) ss.push(s);
+    for (const s of ss.sort((a, b) => a - b)) {
+      if (out.length && s - out[out.length - 1].s < 1e-6) continue;
+      const t = length === 0 ? 0 : (s - way.at[i - 1]) / length;
+      out.push({ x: way.coords[i - 1][0] + (way.coords[i][0] - way.coords[i - 1][0]) * t, y: way.coords[i - 1][1] + (way.coords[i][1] - way.coords[i - 1][1]) * t, s, i });
+    }
+  }
+  return out;
+}
+
+/** How far each affected way moves, up or down: Map(way -> dense points with `dz`). */
+function moveWays(ways, crossings) {
+  const nets = Object.fromEntries(['road', 'path', 'water'].map((kind) => [kind, network(ways.filter((w) => w.kind === kind))]));
+  const moves = new Map(); // way -> [{ sign, height, plateau, nodes, s? }]
+  const kinks = new Map(); // way -> distances where its profile bends
+  const add = (way, s, sign, height, plateau) => {
+    if (height <= 0) return;
+    const nodes = nets[way.kind].reach(startsAt(way, s), plateau + height / RAMP);
+    const touched = new Set([way]);
+    for (const k of nodes.keys()) for (const w of nets[way.kind].members.get(k)) touched.add(w);
+    for (const w of touched) {
+      if (!moves.has(w)) moves.set(w, []);
+      moves.get(w).push({ sign, height, plateau, nodes, s: w === way ? s : undefined });
+    }
+    if (!kinks.has(way)) kinks.set(way, []);
+    kinks.get(way).push(s, s - plateau, s + plateau);
+  };
+  for (const c of crossings) {
+    add(c.bridge, c.sA, 1, c.lift, c.under.half + SHOULDER + c.cut * SLOPE_RUN);
+    add(c.under, c.sB, -1, c.cut, c.bridge.half + 2);
+  }
+  const ownMove = (way, p) => {
+    let up = 0, down = 0;
+    for (const m of moves.get(way) ?? []) {
+      const d = Math.min(distanceAt(way, p.s, m.nodes, p.i), m.s === undefined ? Infinity : Math.abs(p.s - m.s));
+      const v = Math.min(m.height, m.height - (d - m.plateau) * RAMP);
+      if (m.sign > 0) up = Math.max(up, v); else down = Math.max(down, v);
+    }
+    return up - down;
+  };
+  const out = new Map();
+  const roadAt = new Map(); // node -> how far the road there moves
+  for (const w of ways) {
+    if (w.kind === 'path') continue;
+    if (moves.has(w)) out.set(w, densify(w, kinks.get(w)).map((p) => ({ ...p, dz: ownMove(w, p) })));
+    if (w.kind === 'road') w.keys.forEach((k, i) => roadAt.set(k, moves.has(w) ? ownMove(w, { s: w.at[i], i: Math.max(i, 1) }) : roadAt.get(k) ?? 0));
+  }
+  // A path keeps to the roads it joins, within 35% of them.
+  const holds = new Map(); // path -> [{ v, nodes }]
+  const furthest = (NEED.road / 2 + NEED.path) / PATH_RAMP;
+  for (const [k, members] of nets.path.members) {
+    const v = roadAt.get(k);
+    if (v === undefined) continue;
+    const nodes = nets.path.reach([[k, 0]], furthest), touched = new Set(members);
+    for (const n of nodes.keys()) for (const w of nets.path.members.get(n)) touched.add(w);
+    for (const w of touched) if (moves.has(w) || Math.abs(v) > MIN_DZ) { if (!holds.has(w)) holds.set(w, []); }
+    for (const w of touched) if (holds.has(w) || moves.has(w)) { if (!holds.has(w)) holds.set(w, []); holds.get(w).push({ v, nodes }); }
+  }
+  for (const w of ways) {
+    if (w.kind !== 'path' || (!moves.has(w) && !holds.has(w))) continue;
+    out.set(w, densify(w, kinks.get(w)).map((p) => {
+      let low = -Infinity, high = Infinity;
+      for (const { v, nodes } of holds.get(w) ?? []) {
+        const d = distanceAt(w, p.s, nodes, p.i) * PATH_RAMP;
+        low = Math.max(low, v - d);
+        high = Math.min(high, v + d);
+      }
+      return { ...p, dz: Math.min(Math.max(ownMove(w, p), low), high) };
+    }));
+  }
+  return out;
+}
+
+const cm = (v) => Math.round(v * 100) / 100;
+
+/** Drops the points that the ones around them already imply, to a centimeter. */
+function thin(points, keys) {
+  const out = [points[0]];
+  let from = 0;
+  for (let i = 2; i < points.length; i++) {
+    const a = points[from], b = points[i];
+    const implied = points.slice(from + 1, i).every((p) => {
+      const t = (p.s - a.s) / (b.s - a.s);
+      return keys.every((k) => Math.abs(a[k] + (b[k] - a[k]) * t - p[k]) < 0.006);
+    });
+    if (!implied) { from = i - 1; out.push(points[from]); }
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+/** Distance from a point to an earthwork's axis, and how far it moves there. */
+function nearestOn(points, x, y) {
+  let best = { r: Infinity, dz: 0 };
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+    const t = l2 === 0 ? 0 : Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / l2));
+    const r = Math.hypot(x - a.x - t * dx, y - a.y - t * dy);
+    if (r < best.r) best = { r, dz: a.dz + (b.dz - a.dz) * t };
+  }
+  return best;
+}
+
+const boxOf = (points, margin) => [
+  Math.min(...points.map((p) => p.x)) - margin, Math.min(...points.map((p) => p.y)) - margin,
+  Math.max(...points.map((p) => p.x)) + margin, Math.max(...points.map((p) => p.y)) + margin,
+];
+
+/** The furthest an earthwork reaches from its axis: its core, then the slope, which runs on a little where the ground falls away. */
+const reachOf = (core, dz) => core + (Math.max(0, ...dz.map(Math.abs)) + 1.5) * SLOPE_RUN;
+
+/**
+ * features: the town's features. grades: Map(way id -> grade) of buildGradeChains. groundAt(x, y): ground above sea level.
+ * Returns { crossings, lifts: Map(way id -> [[d, dz], ...]), earthworks }.
+ */
+function buildEarthworks(features, grades, groundAt) {
+  const ways = readWays(features);
+  const crossings = findCrossings(ways, grades, groundAt);
+  const moved = moveWays(ways, crossings.filter((c) => c.short > MIN_SHORT));
+  const lifts = new Map();
+  for (const [w, points] of moved) {
+    if (w.bridge && points.some((p) => Math.abs(p.dz) > MIN_DZ)) lifts.set(w.id, thin(points, ['dz']).map((p) => [cm(p.s), cm(p.dz)]));
+  }
+
+  // Runs of a way that go down.
+  const runs = (points, wanted) => {
+    const out = [];
+    for (let i = 0; i < points.length; i++) {
+      if (!wanted(points[i], i)) continue;
+      let j = i;
+      while (j + 1 < points.length && wanted(points[j + 1], j + 1)) j++;
+      // With the point on each side, where the move has run out, unless the way already moves the other way there.
+      const opposite = (p, q) => p && p.dz < -MIN_DZ && q.dz >= -MIN_DZ;
+      const first = i > 0 && !opposite(points[i - 1], points[i]) ? i - 1 : i;
+      out.push(points.slice(first, opposite(points[j + 1], points[j]) ? j + 1 : j + 2));
+      i = j;
+    }
+    return out.filter((run) => run.length > 1);
+  };
+  const cuts = [];
+  for (const [w, points] of moved) {
+    if (w.bridge) continue;
+    for (const run of runs(points, (p) => p.dz < -MIN_DZ)) {
+      cuts.push({ way: w, core: w.half + SHOULDER, points: run.map((p) => ({ ...p, dz: Math.min(p.dz, 0) })) });
+    }
+  }
+
+  // Where each bridge ends on a road that is not a bridge: the abutments, with the direction away from the bridge.
+  const nodeWays = new Map();
+  for (const w of ways) if (w.kind !== 'water') for (const k of new Set(w.keys)) { if (!nodeWays.has(k)) nodeWays.set(k, []); nodeWays.get(k).push(w); }
+  const abutments = [];
+  for (const w of ways) {
+    if (!w.bridge) continue;
+    for (const [i, j] of [[0, 1], [w.keys.length - 1, w.keys.length - 2]]) {
+      const joined = nodeWays.get(w.keys[i]).filter((o) => o !== w);
+      if (joined.some((o) => o.bridge)) continue;
+      const [x, y] = w.coords[i], dx = x - w.coords[j][0], dy = y - w.coords[j][1], l = Math.hypot(dx, dy) || 1;
+      const dz = moved.get(w)?.reduce((best, p) => (Math.abs(p.s - w.at[i]) < Math.abs(best.s - w.at[i]) ? p : best)).dz ?? 0;
+      abutments.push({ node: w.keys[i], x, y, dx: dx / l, dy: dy / l, half: w.half, dz });
+    }
+  }
+
+  // Fills: every run that goes up, the first meters behind every abutment, where the road levels out to meet the deck and no
+  // cutting may undermine it, and any road along or across a path's or a stream's cutting.
+  const nets = Object.fromEntries(['road', 'path'].map((kind) => [kind, network(ways.filter((w) => w.kind === kind && !w.bridge))]));
+  const behind = new Map(); // way -> Map(abutment it leads to -> node distances from it)
+  for (const a of abutments) {
+    for (const net of Object.values(nets)) {
+      if (!net.members.has(a.node)) continue;
+      const nodes = net.reach([[a.node, 0]], KEEP);
+      for (const k of nodes.keys()) for (const w of net.members.get(k)) { if (!behind.has(w)) behind.set(w, new Map()); behind.get(w).set(a, nodes); }
+    }
+  }
+  const cutBoxes = cuts.map((c) => ({ ...c, box: boxOf(c.points, reachOf(c.core, c.points.map((p) => p.dz))) }));
+  const fills = [];
+  for (const w of ways) {
+    if (w.bridge || w.kind === 'water') continue;
+    const near = cutBoxes.filter((c) => c.way !== w && boxesTouch(c.box, w.box, w.half + SHOULDER));
+    if (!moved.has(w) && !behind.has(w) && !(near.length && w.kind === 'road')) continue;
+    const core = w.half + SHOULDER;
+    const holds = (p) => {
+      if (p.dz < -MIN_DZ) return false;
+      if ([...behind.get(w)?.values() ?? []].some((nodes) => distanceAt(w, p.s, nodes, p.i) <= KEEP)) return true;
+      return w.kind === 'road' && near.some((c) => {
+        const { r, dz } = nearestOn(c.points, p.x, p.y);
+        // A road crosses a lowered path or stream on a wall of its own, but gives way to a lowered road.
+        return (r > c.core || c.way.kind !== 'road') && r < c.core + -dz * SLOPE_RUN + core + 2;
+      });
+    };
+    const points = moved.get(w) ?? densify(w).map((p) => ({ ...p, dz: 0 }));
+    for (const run of runs(points, (p) => p.dz > MIN_DZ || holds(p))) fills.push({ way: w, core, points: run.map((p) => ({ ...p, dz: Math.max(p.dz, 0) })) });
+  }
+
+  const earthworks = [];
+  const write = (mode, list) => {
+    const seen = new Map();
+    for (const { way, core, points } of list) {
+      const n = seen.get(way.id) ?? 0;
+      seen.set(way.id, n + 1);
+      const kept = thin(points.map((p) => ({ ...p, h: groundAt(p.x, p.y) })), ['x', 'y', 'h', 'dz']);
+      const reach = reachOf(core, kept.map((p) => p.dz));
+      // It stops at the bridges it leads to: right at one with all its width, a few meters on only under the deck.
+      const ends = mode === 'cut' ? [] : [...behind.get(way)?.keys() ?? []].filter((a) => nearestOn(kept, a.x, a.y).r < reach);
+      const widthAt = (a) => a.half + SHOULDER + (way.keys.includes(a.node) ? (Math.max(a.dz, 0) + 1.5) * SLOPE_RUN : 0);
+      earthworks.push({
+        id: `${mode}:${way.id}${n ? `#${n}` : ''}`, mode, core: cm(core), reach: cm(reach),
+        path: kept.map((p) => [cm(p.x), cm(p.y)]), h: kept.map((p) => cm(p.h)), dz: kept.map((p) => cm(Math.abs(p.dz))),
+        // Whether the run stops inside its way: the hold then fades out instead of letting go at once.
+        ...(mode === 'fill' ? { fade: [points[0].s > 0.01, points[points.length - 1].s < way.length - 0.01] } : {}),
+        ...(ends.length ? { ends: ends.map((a) => [a.x, a.y, Math.round(a.dx * 1e4) / 1e4, Math.round(a.dy * 1e4) / 1e4, cm(widthAt(a))]) } : {}),
+      });
+    }
+  };
+  write('fill', fills);
+  write('cut', cuts);
+  return { crossings, lifts, earthworks, moved };
+}
+
+/** The earthwork's bounds, with everything it reaches. */
+const earthworkBox = (e) => boxOf(e.path.map(([x, y]) => ({ x, y })), e.reach);
+
+/** The `@lift` string "d0 dz0 d1 dz1 …" of a piece of a way that starts `start` meters along it and is `length` meters long. */
+function liftString(lift, start = 0, length = Infinity) {
+  const at = (d) => {
+    for (let i = 1; i < lift.length; i++) {
+      if (d > lift[i][0] && i < lift.length - 1) continue;
+      const [a, b] = [lift[i - 1], lift[i]], t = b[0] === a[0] ? 0 : Math.min(1, Math.max(0, (d - a[0]) / (b[0] - a[0])));
+      return a[1] + (b[1] - a[1]) * t;
+    }
+    return lift[0][1];
+  };
+  const end = Math.min(start + length, lift[lift.length - 1][0]);
+  const ds = [start, ...lift.map(([d]) => d).filter((d) => d > start + 0.01 && d < end - 0.01), end];
+  return ds.map((d) => `${cm(d - start)} ${cm(at(d))}`).join(' ');
+}
+
+module.exports = { LIFT_TAG, NEED, ROADS, WATERWAYS, styleOf, buildEarthworks, earthworkBox, liftString };

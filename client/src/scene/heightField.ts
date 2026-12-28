@@ -1,4 +1,5 @@
-import type { TileHeights } from '@town-navigator/shared';
+import type { Earthwork, TileHeights } from '@town-navigator/shared';
+import { earthworkCover } from './earthworks.ts';
 
 /** Grid constants of a tile's heights (TN-48): a post every 10 m, 53 posts with a 1-post ring around 50 cells. */
 export const STEP = 10;
@@ -28,7 +29,10 @@ export interface Portal {
   dx: number; dz: number;
   /** Meters to each side that the cover reaches. */
   reach: number;
+  /** The end of a bridge (TN-55): (dx, dz) points away from it into the fill behind it, and a road on the line is on the fill. */
+  abutment?: true;
 }
+
 
 /** One flat triangle of a graded ramp: its corners with their heights. */
 export type RampFace = [a: RampCorner, b: RampCorner, c: RampCorner];
@@ -57,10 +61,35 @@ export interface Cover {
   at(x: number, z: number, side?: { x: number; z: number }): number;
   /** The ramps' surface. It replaces the ground, and any other tunnel's earth, where it lies. */
   ramps: RampFace[];
+  /** A level the bare ground is taken down to before the covers are laid on it, Infinity where it isn't (TN-55). */
+  lid?(x: number, z: number, side?: { x: number; z: number }): number;
+  /** `at` is a level the ground is cut down to, Infinity where it isn't. */
+  cut?: boolean;
+  /** Its slopes need the 1.25 m mesh. */
+  fine?: boolean;
+  /** Convex pieces, seen from above, where no cut applies (TN-55). */
+  holds?: [x: number, z: number][][];
+  /** How firmly they hold at a point: 1 fully, 0 not at all. */
+  grip?(x: number, z: number): number;
+  /** Whether it may change anything in a rectangle. Without it, the bbox decides. */
+  touches?(minX: number, minZ: number, maxX: number, maxZ: number): boolean;
+}
+
+/** Whether a point is in a convex piece, seen from above. */
+export function inPiece(piece: [x: number, z: number][], x: number, z: number): boolean {
+  let left = false, right = false;
+  for (let i = 0; i < piece.length; i++) {
+    const [ax, az] = piece[i], [bx, bz] = piece[(i + 1) % piece.length];
+    const side = (bx - ax) * (z - az) - (bz - az) * (x - ax);
+    if (side > 0) left = true; else if (side < 0) right = true;
+  }
+  return !(left && right);
 }
 
 /** The mesh's grid under a cover, and the grid heightAt interpolates on there. Divides STEP, so it stays inside the 10 m triangles. */
 export const COVER_CELL = 2.5;
+/** The same along embankments and cuttings (TN-55), where a road's edge is 1 m from the top of a slope. */
+export const FINE_CELL = 1.25;
 
 export interface HeightField {
   /** The town's lowest ground in meters above sea level: y = 0. */
@@ -81,11 +110,13 @@ export interface HeightField {
    * 0 when off, or where no tile with heights is loaded.
    */
   heightAt(x: number, z: number, side?: { x: number; z: number }): number;
-  /** The bare terrain, without tunnel covers. */
+  /** The bare terrain, without tunnel covers and earthworks. */
   groundAt(x: number, z: number): number;
   /** Replaces the covers a tile brings. They may overhang its neighbours. */
   setCovers(tx: number, ty: number, covers: Cover[]): void;
-  /** The covers of every tile that touch a rectangle. */
+  /** Replaces the earthworks a tile lists (TN-55). Tiles share the ones on their borders: each counts once, while any tile lists it. */
+  setEarthworks(tx: number, ty: number, earthworks: Earthwork[]): void;
+  /** The covers of every tile that touch a rectangle, earthworks included. */
   coversIn(minX: number, minZ: number, maxX: number, maxZ: number): Cover[];
   /**
    * The terrain's normal at a point: the post normals interpolated on the same triangle as heightAt, which is what the
@@ -105,7 +136,10 @@ export function decodeHeights({ base, cm }: TileHeights, datum: number): Float32
 export function createHeightField(datum: number, size: number): HeightField {
   const tiles = new Map<string, Float32Array>();
   const coversOf = new Map<string, Cover[]>();
+  const worksOf = new Map<string, string[]>(); // tile -> ids
+  const works = new Map<string, { cover: Cover; uses: number }>(); // by id
   let covers: Cover[] = []; // of all tiles
+  let index = new Map<number, Cover[]>(); // 10 m cell -> the covers that touch it, filled as cells are asked for
   let enabled = false;
 
   /** The posts and the fractional post position of a point. A point in a tile that isn't loaded is read from a loaded
@@ -145,19 +179,57 @@ export function createHeightField(datum: number, size: number): HeightField {
 
   function coversIn(minX: number, minZ: number, maxX: number, maxZ: number): Cover[] {
     if (!enabled || !covers.length) return [];
-    return covers.filter(({ bbox }) => bbox[0] <= maxX && bbox[2] >= minX && bbox[1] <= maxZ && bbox[3] >= minZ);
+    const reaches = (c: Cover, x0: number, z0: number, x1: number, z1: number) =>
+      c.bbox[0] <= x1 && c.bbox[2] >= x0 && c.bbox[1] <= z1 && c.bbox[3] >= z0 && (!c.touches || c.touches(x0, z0, x1, z1));
+    const i = Math.floor(minX / STEP), j = Math.floor(minZ / STEP);
+    if (maxX > (i + 1) * STEP || maxZ > (j + 1) * STEP) return covers.filter(c => reaches(c, minX, minZ, maxX, maxZ));
+    const key = (i + 0x8000) * 0x10000 + (j + 0x8000);
+    let near = index.get(key);
+    if (!near) index.set(key, near = covers.filter(c => reaches(c, i * STEP, j * STEP, (i + 1) * STEP, (j + 1) * STEP)));
+    return near.length ? near.filter(c => reaches(c, minX, minZ, maxX, maxZ)) : near;
   }
 
-  /** The higher of the ground and the covers, exactly at a point. */
-  function topAt(x: number, z: number, near: Cover[], side?: { x: number; z: number }): number {
+  /** The higher of the ground and the covers, exactly at a point, then the lower of that and the cuts, unless a fill holds them off. */
+  function topAt(x: number, z: number, near: Cover[], side: { x: number; z: number } | undefined, held: Cover[]): number {
     let top = groundAt(x, z);
-    for (const cover of near) top = Math.max(top, cover.at(x, z, side));
-    return top;
+    for (const cover of near) if (cover.lid) top = Math.min(top, cover.lid(x, z, side));
+    for (const cover of near) if (!cover.cut) top = Math.max(top, cover.at(x, z, side));
+    let low = top;
+    for (const cover of near) if (cover.cut) low = Math.min(low, cover.at(x, z, side));
+    if (low === top || !held.length) return low;
+    let grip = 0;
+    for (const cover of held) grip = Math.max(grip, cover.grip ? cover.grip(x, z) : 1);
+    return low + (top - low) * grip;
   }
+
+  /** The fills whose core a point is on, if there is a cut for them to hold off. */
+  const holdersAt = (x: number, z: number, near: Cover[]) =>
+    near.some(c => c.cut) ? near.filter(c => c.holds?.some(piece => inPiece(piece, x, z))) : [];
 
   function changeCovers(key: string, next: Cover[]): void {
     if (next.length) coversOf.set(key, next); else coversOf.delete(key);
-    covers = [...coversOf.values()].flat();
+    collect();
+  }
+
+  function collect(): void {
+    covers = [...[...coversOf.values()].flat(), ...[...works.values()].map(w => w.cover)];
+    index = new Map();
+  }
+
+  function setEarthworks(tx: number, ty: number, list: Earthwork[]): void {
+    const key = `${tx},${ty}`, before = worksOf.get(key) ?? [];
+    if (!before.length && !list.length) return;
+    for (const e of list) {
+      const known = works.get(e.id);
+      if (known) known.uses++;
+      else works.set(e.id, { cover: earthworkCover(e, datum, groundAt), uses: 1 });
+    }
+    for (const id of before) {
+      const known = works.get(id);
+      if (known && --known.uses === 0) works.delete(id);
+    }
+    if (list.length) worksOf.set(key, list.map(e => e.id)); else worksOf.delete(key);
+    collect();
   }
 
   /** Which side of the portals a point without a hint reads: its own, where a hair inside the line still counts as outside. */
@@ -165,7 +237,10 @@ export function createHeightField(datum: number, size: number): HeightField {
     for (const { portals } of near) {
       for (const p of portals) {
         const along = (x - p.x) * p.dx + (z - p.z) * p.dz;
-        if (Math.abs(along) < 0.05 && Math.abs((x - p.x) * p.dz - (z - p.z) * p.dx) <= p.reach) return { x: x - p.dx * 0.1, z: z - p.dz * 0.1 };
+        if (Math.abs(along) < 0.05 && Math.abs((x - p.x) * p.dz - (z - p.z) * p.dx) <= p.reach) {
+          const out = p.abutment ? 0.1 : -0.1; // onto the fill, or out of the tunnel
+          return { x: x + p.dx * out, z: z + p.dz * out };
+        }
       }
     }
     return { x, z };
@@ -187,21 +262,27 @@ export function createHeightField(datum: number, size: number): HeightField {
     remove(tx, ty) {
       tiles.delete(`${tx},${ty}`);
       changeCovers(`${tx},${ty}`, []);
+      setEarthworks(tx, ty, []);
     },
     setCovers(tx, ty, next) { changeCovers(`${tx},${ty}`, next); },
+    setEarthworks,
     coversIn,
     groundAt,
     heightAt(x, z, side) {
       if (!enabled || !covers.length) return groundAt(x, z);
-      const north = -z, x0 = Math.floor(x / COVER_CELL) * COVER_CELL, n0 = Math.floor(north / COVER_CELL) * COVER_CELL;
+      const north = -z;
+      let x0 = Math.floor(x / COVER_CELL) * COVER_CELL, n0 = Math.floor(north / COVER_CELL) * COVER_CELL;
       const near = coversIn(x0, -n0 - COVER_CELL, x0 + COVER_CELL, -n0);
       if (!near.length) return groundAt(x, z);
       // On the mesh's own triangle: a 2.5 m cell split south-west to north-east, its corners read from one side of a portal.
       const from = side ?? ownSide(x, z, near);
       const ramp = rampAt(from.x, from.z, near);
       if (ramp) { const { y0, gx, gz } = planeOf(ramp); return y0 + gx * x + gz * z; }
-      const u = (x - x0) / COVER_CELL, v = (north - n0) / COVER_CELL;
-      const p = (a: number, b: number) => topAt(x0 + a * COVER_CELL, -(n0 + b * COVER_CELL), near, from);
+      const cell = near.some(c => c.fine) ? FINE_CELL : COVER_CELL;
+      if (cell !== COVER_CELL) { x0 = Math.floor(x / cell) * cell; n0 = Math.floor(north / cell) * cell; }
+      const held = holdersAt(from.x, from.z, near);
+      const u = (x - x0) / cell, v = (north - n0) / cell;
+      const p = (a: number, b: number) => topAt(x0 + a * cell, -(n0 + b * cell), near, from, held);
       const sw = p(0, 0), ne = p(1, 1);
       if (u >= v) { const se = p(1, 0); return sw + u * (se - sw) + v * (ne - se); }
       const nw = p(0, 1);
@@ -217,9 +298,10 @@ export function createHeightField(datum: number, size: number): HeightField {
           out.x = -gx / length; out.y = 1 / length; out.z = -gz / length;
           return out;
         }
-        if (topAt(x, z, near, from) > groundAt(x, z)) {
-          const dx = topAt(x + 0.5, z, near, from) - topAt(x - 0.5, z, near, from);
-          const dz = topAt(x, z + 0.5, near, from) - topAt(x, z - 0.5, near, from);
+        const held = holdersAt(from.x, from.z, near);
+        if (Math.abs(topAt(x, z, near, from, held) - groundAt(x, z)) > 1e-6) {
+          const dx = topAt(x + 0.5, z, near, from, held) - topAt(x - 0.5, z, near, from, held);
+          const dz = topAt(x, z + 0.5, near, from, held) - topAt(x, z - 0.5, near, from, held);
           const length = Math.hypot(dx, 1, dz);
           out.x = -dx / length; out.y = 1 / length; out.z = -dz / length;
           return out;

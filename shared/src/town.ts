@@ -20,6 +20,11 @@ export type RoadFeature = Feature<LineString, TownProperties> & {
  * piece's coordinates run with or against the chain. The deck runs straight between the two ends.
  */
 
+/**
+ * `@lift` (TN-55), stamped by the tiler on the pieces of a bridge that moves: "<d0> <dz0> <d1> <dz1> …", how many meters its
+ * deck rises over the straight grade (negative: sinks) at distances along the piece's own coordinates, straight between them.
+ */
+
 /** What an area is, stamped as `@surface` by the normalizer (TN-41). */
 export type SurfaceKind = 'grass' | 'pitch' | 'meadow' | 'scrub' | 'forest' | 'orchard' | 'farmland' | 'cemetery'
   | 'playground' | 'track' | 'parking' | 'paved' | 'construction' | 'quarry' | 'water' | 'pool';
@@ -113,6 +118,30 @@ export interface TileHeights {
   cm: string;
 }
 
+/**
+ * An embankment or a cutting along a stretch of a way (TN-55). On its axis the ground is at `h` plus (fill) or minus (cut)
+ * `dz`; that level is `core` meters wide to each side, then slopes 1 m per 1.5 m until it meets the ground. A fill's core also
+ * holds its height against every cutting, so a cutting never undermines the road behind a bridge: its `dz` may then be 0.
+ */
+export interface Earthwork {
+  /** "fill:way/<id>" or "cut:way/<id>", with "#<n>" for a way's further stretches. The same in every tile that lists it. */
+  id: string;
+  mode: 'fill' | 'cut';
+  /** The axis, [x east, y north] in town meters. */
+  path: [number, number][];
+  /** Per point of `path`: the ground's height above sea level there, and the meters it is moved by, never negative. */
+  h: number[];
+  dz: number[];
+  /** Half width of the flat top or floor: the road's half width plus a 1 m shoulder. */
+  core: number;
+  /** Nothing further than this from the axis is changed. */
+  reach: number;
+  /** Fills only: whether the hold against cuttings fades out toward the first and the last point, or goes on in the next way's. */
+  fade?: [start: boolean, end: boolean];
+  /** The bridge ends a fill stops at, in a vertical face: [x, y, dx, dy, half width of the face], (dx, dy) away from the bridge. */
+  ends?: [number, number, number, number, number][];
+}
+
 /** data/tiles/<town>/<town>_index.json: the town's grid and the tiles that have content. */
 export interface TileIndex {
   town: string;
@@ -134,6 +163,8 @@ export interface TownTile extends Town {
   junctions?: Junction[];
   /** Missing in tiles written before TN-48, or when the DEM wasn't fetched. */
   heights?: TileHeights;
+  /** Every earthwork that touches the tile, whole. Missing without heights or bridges to make room under. */
+  earthworks?: Earthwork[];
 }
 
 export interface ApiError {

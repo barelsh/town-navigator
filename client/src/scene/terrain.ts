@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { GROUND_ORDER } from '../town/surfaceStyles.ts';
 import { addGroundPatches, earthDetailTexture, GROUND_TILE } from './groundTextures.ts';
-import { cutToCells, splitAtSeams, type P } from '../town/drape.ts';
-import { CELLS, COVER_CELL, POSTS, postNormal, RING, STEP, type HeightField } from './heightField.ts';
+import { cutToCover, splitAtSeams, type P } from '../town/drape.ts';
+import { CELLS, POSTS, postNormal, RING, STEP, type HeightField } from './heightField.ts';
 
 /** The terrain draws right after the flat earth plane and before every other ground layer. */
 export const TERRAIN_ORDER = GROUND_ORDER + 1;
@@ -19,7 +19,7 @@ export function createTerrainMaterial(anisotropy: number): THREE.MeshLambertMate
  * lighting doesn't break at a tile border. Each cell is two triangles split south-west to north-east, wound to
  * face up, the same split heightAt interpolates on. Returns undefined when the tile has no posts.
  * Cells under a tunnel's earth cover are cut to 2.5 m triangles with the same split, and along the portals, and lifted
- * onto the cover, or into the ramp in front of a portal.
+ * onto the cover, or into the ramp in front of a portal. Along a bridge's embankments and cuttings they are 1.25 m.
  */
 export function buildTerrain(
   field: HeightField, tx: number, ty: number, size: number, material: THREE.Material,
@@ -51,9 +51,9 @@ export function buildTerrain(
         index.push(sw, se, ne, sw, ne, nw);
         continue;
       }
-      cutToCells([[x, north], [x + STEP, north], [x + STEP, north + STEP], [x, north + STEP]], triangle => {
-        splitAtSeams(triangle, covers, (piece, center) => extra.add(piece, center));
-      }, COVER_CELL);
+      cutToCover([[x, north], [x + STEP, north], [x + STEP, north + STEP], [x, north + STEP]], (triangle, near) => {
+        splitAtSeams(triangle, near, (piece, center) => extra.add(piece, center));
+      }, field);
     }
   }
   const join = (base: Float32Array, more: number[]) => {
