@@ -7,6 +7,7 @@ const CAMERA_MODES = 2;
 const TOP_DOWN_CLEARANCE = 30; // meters above the tallest building
 const TOP_DOWN_MIN_HEIGHT = 100; // meters; the top-down view never sits lower than this
 const GROUND_CLEARANCE = 1.5; // meters the chase camera keeps above the ground under it
+const CEILING_CLEARANCE = 0.8; // meters the chase camera keeps under a tunnel's arch
 
 /** What the camera needs to know about the terrain (TN-53). */
 export interface CameraGround {
@@ -18,6 +19,8 @@ export interface CameraGround {
   highestNear(): number;
   /** True while the car is well below the ground over it: the chase camera then stays with the car. */
   carInTunnel(): boolean;
+  /** World height of the tunnel arch over a point, for a car at height y; undefined outside tunnels (TN-54). */
+  ceilingAt(x: number, z: number, y: number): number | undefined;
 }
 
 export interface FollowCamera {
@@ -44,9 +47,12 @@ export function createFollowCamera(
   const topDownY = (car: THREE.Vector3) =>
     Math.max(car.y + TOP_DOWN_MIN_HEIGHT, ground.highestNear() + tallestBuilding + TOP_DOWN_CLEARANCE);
   /** Lifts the chase camera to 1.5 m above the ground under it, at once; the glide eases it back. Not inside a tunnel. */
-  const clearGround = () => {
+  const clearGround = (carY: number, ceilingBehindCar: number | undefined) => {
     if (!ground.enabled() || ground.carInTunnel()) return;
-    const floor = ground.heightAt(camera.position.x, camera.position.z) + GROUND_CLEARANCE;
+    const { x, z } = camera.position, under = ground.heightAt(x, z);
+    const ceiling = ceilingBehindCar === undefined ? undefined : ground.ceilingAt(x, z, carY);
+    if (ceiling !== undefined && under > ceiling) return; // the car is out, the camera still in the bore: that ground is its roof
+    const floor = under + GROUND_CLEARANCE;
     if (camera.position.y < floor) camera.position.y = floor;
   };
   const collision = createCameraCollision(occluders);
@@ -59,6 +65,21 @@ export function createFollowCamera(
 
   const target = startPosition.clone();
   camera.position.set(startPosition.x - 10, startPosition.y + 6, startPosition.z - 10);
+
+  /** The arch over the chase camera's place behind the car, or over the car itself. Only for a car that is in the bore or
+   *  in front of it: one that has just crossed over a tunnel has its camera over that tunnel, not in it. */
+  const ceilingBehind = (car: THREE.Vector3, heading: number) => {
+    const own = ground.ceilingAt(car.x, car.z, car.y);
+    if (own === undefined) return undefined;
+    return ground.ceilingAt(car.x - Math.sin(heading) * chase.distance, car.z - Math.cos(heading) * chase.distance, car.y) ?? own;
+  };
+  /** A hard limit under the arch where the camera is now, so it never pokes through the arch or the headwall. */
+  const clearCeiling = (car: THREE.Vector3, behind: number | undefined) => {
+    if (behind === undefined) return;
+    const ceiling = ground.ceilingAt(camera.position.x, camera.position.z, car.y);
+    if (ceiling === undefined) return; // not at the portal yet, or beside it: the glide takes it down
+    camera.position.y = Math.min(camera.position.y, ceiling - CEILING_CLEARANCE);
+  };
 
   return {
     setInputEnabled(enabled) {
@@ -80,7 +101,9 @@ export function createFollowCamera(
         camera.position.set(
           carPosition.x - Math.sin(heading) * chase.distance, carPosition.y + chase.height,
           carPosition.z - Math.cos(heading) * chase.distance);
-        clearGround();
+        const ceiling = ceilingBehind(carPosition, heading);
+        clearGround(carPosition.y, ceiling);
+        clearCeiling(carPosition, ceiling);
         camera.up.set(0, 1, 0);
       }
       camera.lookAt(target);
@@ -90,6 +113,8 @@ export function createFollowCamera(
       const offset = mode === TOP_DOWN
         ? new THREE.Vector3(0, topDownY(carPosition) - carPosition.y, 0)
         : new THREE.Vector3(-Math.sin(heading) * chase.distance, chase.height, -Math.cos(heading) * chase.distance);
+      const ceiling = mode === CHASE ? ceilingBehind(carPosition, heading) : undefined;
+      if (ceiling !== undefined) offset.y = Math.min(offset.y, ceiling - CEILING_CLEARANCE - carPosition.y);
       // Top-down, screen up follows the car, so the map turns around it.
       const up = mode === TOP_DOWN
         ? new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading))
@@ -97,7 +122,8 @@ export function createFollowCamera(
       camera.position.lerp(carPosition.clone().add(offset), 1 - Math.exp(-dt * 5));
       if (mode === CHASE) {
         collision.apply(camera, carPosition, dt);
-        clearGround();
+        clearGround(carPosition.y, ceiling);
+        clearCeiling(carPosition, ceiling);
       } else collision.reset();
       camera.up.lerp(up, 1 - Math.exp(-dt * 5)).normalize();
       target.lerp(carPosition.clone().setY(carPosition.y + 1), 1 - Math.exp(-dt * 8));

@@ -120,6 +120,7 @@ async function main(): Promise<void> {
       heightAt: field.heightAt,
       highestNear: () => tiles.highestGroundNear(),
       // The car's surface is more than 3 m under the ground over it: it is in a tunnel.
+      ceilingAt: tiles.tunnelCeilingAt,
       carInTunnel: () => field.enabled && field.heightAt(car.position.x, car.position.z) - car.position.y > 3,
     });
     followCamera.setChaseOffset(chaseOffset(carModel.spec));

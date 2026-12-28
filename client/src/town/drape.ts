@@ -1,11 +1,13 @@
-import type { HeightField } from '../scene/heightField.ts';
+import { COVER_CELL, type Cover, type HeightField, type RampFace } from '../scene/heightField.ts';
 
 /** The terrain's cell size. Cells are global (multiples of 10 m from the origin), which lines up with the 500 m tile grid. */
 const CELL = 10;
 const MIN_AREA = 0.01; // m²; smaller pieces are slivers from an edge on a grid line
+const MIN_SEAM_AREA = 1e-5; // and where a ramp's edge cuts them
+const MIN_FINE_AREA = 0.0002; // the same under a tunnel's cover, where the cells and the pieces are smaller
 
 /** A point as east, north. */
-type P = [x: number, n: number];
+export type P = [x: number, n: number];
 
 const area = (poly: P[]): number => {
   let a = 0;
@@ -26,7 +28,7 @@ function dedupe(poly: P[]): P[] {
 }
 
 /** Sutherland–Hodgman against one half-plane: keeps the points where f(p) ≥ 0. Keeps the winding. */
-function clip(poly: P[], f: (p: P) => number): P[] {
+export function clip(poly: P[], f: (p: P) => number): P[] {
   const out: P[] = [];
   for (let k = 0; k < poly.length; k++) {
     const a = poly[k], b = poly[(k + 1) % poly.length], fa = f(a), fb = f(b);
@@ -40,27 +42,75 @@ function clip(poly: P[], f: (p: P) => number): P[] {
 }
 
 /**
- * Cuts a triangle along the terrain's 10 m cells and their south-west to north-east diagonals, the split TN-49's mesh and
- * heightAt use. Emits the pieces, one per (cell, half), each convex and inside one ground triangle, in the triangle's winding.
+ * Cuts a triangle (or any convex polygon) along the terrain's 10 m cells and their south-west to north-east diagonals, the
+ * split TN-49's mesh and heightAt use. Emits the pieces, one per (cell, half), each convex and inside one ground triangle, in
+ * the input's winding. Under a tunnel's cover the mesh is finer: `step` is then 2.5 m.
  */
-export function cutToCells(tri: [P, P, P], emit: (piece: P[]) => void): void {
+export function cutToCells(tri: P[], emit: (piece: P[]) => void, step = CELL): void {
   const xs = tri.map(p => p[0]), ns = tri.map(p => p[1]);
   const maxX = Math.max(...xs), maxN = Math.max(...ns), minN = Math.min(...ns);
-  for (let i = Math.floor(Math.min(...xs) / CELL); i * CELL < maxX; i++) {
-    for (let j = Math.floor(minN / CELL); j * CELL < maxN; j++) {
-      const x0 = i * CELL, n0 = j * CELL;
+  for (let i = Math.floor(Math.min(...xs) / step); i * step < maxX; i++) {
+    for (let j = Math.floor(minN / step); j * step < maxN; j++) {
+      const x0 = i * step, n0 = j * step;
       let cell = clip(tri, p => p[0] - x0);
-      cell = clip(cell, p => x0 + CELL - p[0]);
+      cell = clip(cell, p => x0 + step - p[0]);
       cell = clip(cell, p => p[1] - n0);
-      cell = clip(cell, p => n0 + CELL - p[1]);
+      cell = clip(cell, p => n0 + step - p[1]);
       if (cell.length < 3) continue;
-      // The diagonal from (x0, n0) to (x0 + 10, n0 + 10): side 1 is the south-east half, -1 the north-west.
+      // The diagonal from (x0, n0) to (x0 + step, n0 + step): side 1 is the south-east half, -1 the north-west.
       for (const side of [1, -1]) {
         const half = dedupe(clip(cell, p => side * ((p[0] - x0) - (p[1] - n0))));
-        if (half.length >= 3 && Math.abs(area(half)) > MIN_AREA) emit(half);
+        if (half.length >= 3 && Math.abs(area(half)) > (step < CELL ? MIN_FINE_AREA : MIN_AREA)) emit(half);
       }
     }
   }
+}
+
+/**
+ * Cuts a small convex piece where a tunnel makes the ground step: along the portals that cross it and around the ramps in
+ * front of them. Emits every part with its center: the hint that tells heightAt which side its corners belong to.
+ */
+export function splitAtSeams(piece: P[], covers: Cover[], emit: (piece: P[], center: { x: number; z: number }) => void): void {
+  let parts = [piece];
+  for (const { portals } of covers) {
+    for (const portal of portals) {
+      const along = ([x, n]: P) => (x - portal.x) * portal.dx + (-n - portal.z) * portal.dz;
+      const across = ([x, n]: P) => (x - portal.x) * portal.dz - (-n - portal.z) * portal.dx;
+      parts = parts.flatMap(part => {
+        if (part.every(p => across(p) > portal.reach) || part.every(p => across(p) < -portal.reach)) return [part];
+        if (part.every(p => along(p) >= -1e-6) || part.every(p => along(p) <= 1e-6)) return [part];
+        return [dedupe(clip(part, along)), dedupe(clip(part, p => -along(p)))].filter(half => half.length >= 3);
+      });
+    }
+  }
+  for (const { ramps } of covers) {
+    for (const face of ramps) parts = parts.flatMap(part => splitAtFace(part, face));
+  }
+  for (const part of parts) {
+    let x = 0, n = 0;
+    for (const p of part) { x += p[0]; n += p[1]; }
+    emit(part, { x: x / part.length, z: -n / part.length });
+  }
+}
+
+/** The part of a convex piece on a ramp's triangle, and the convex parts around it. */
+function splitAtFace(piece: P[], face: RampFace): P[][] {
+  const xs = face.map(p => p.x), ns = face.map(p => -p.z);
+  if (piece.every(p => p[0] <= Math.min(...xs)) || piece.every(p => p[0] >= Math.max(...xs))
+    || piece.every(p => p[1] <= Math.min(...ns)) || piece.every(p => p[1] >= Math.max(...ns))) return [piece];
+  const corners: P[] = face.map(p => [p.x, -p.z]);
+  if (area(corners) < 0) corners.reverse();
+  const out: P[][] = [];
+  let inside = piece;
+  for (let k = 0; k < 3; k++) {
+    const a = corners[k], b = corners[(k + 1) % 3], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const within = (p: P) => ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / length;
+    const rest = dedupe(clip(inside, p => -within(p)));
+    if (rest.length >= 3 && Math.abs(area(rest)) > MIN_SEAM_AREA) out.push(rest);
+    inside = dedupe(clip(inside, within));
+    if (inside.length < 3 || Math.abs(area(inside)) <= MIN_SEAM_AREA) return out.length > 1 ? [piece] : out.length ? out : [piece];
+  }
+  return [...out, inside];
 }
 
 export interface Draped {
@@ -79,13 +129,13 @@ export function drapeTriangles(flat: ArrayLike<number>, field: HeightField, lift
   const n = { x: 0, y: 1, z: 0 };
   for (let k = 0; k + 8 < flat.length; k += 9) {
     const tri: [P, P, P] = [[flat[k], -flat[k + 2]], [flat[k + 3], -flat[k + 5]], [flat[k + 6], -flat[k + 8]]];
-    cutToCells(tri, piece => {
+    const lay = (piece: P[], side?: { x: number; z: number }) => {
       // Each corner of the convex piece is lifted once; the piece is fanned from its first point.
       const m = piece.length, ys = new Array<number>(m), ns = new Array<number>(m * 3);
       for (let c = 0; c < m; c++) {
         const x = piece[c][0], z = -piece[c][1];
-        ys[c] = field.heightAt(x, z) + lift;
-        field.normalAt(x, z, n);
+        ys[c] = field.heightAt(x, z, side) + lift;
+        field.normalAt(x, z, n, side);
         ns[c * 3] = n.x; ns[c * 3 + 1] = n.y; ns[c * 3 + 2] = n.z;
       }
       const put = (c: number) => {
@@ -93,6 +143,12 @@ export function drapeTriangles(flat: ArrayLike<number>, field: HeightField, lift
         normal.push(ns[c * 3], ns[c * 3 + 1], ns[c * 3 + 2]);
       };
       for (let c = 1; c + 1 < m; c++) { put(0); put(c); put(c + 1); }
+    };
+    cutToCells(tri, piece => {
+      const xs = piece.map(p => p[0]), ns = piece.map(p => p[1]);
+      const covers = field.coversIn(Math.min(...xs), -Math.max(...ns), Math.max(...xs), -Math.min(...ns));
+      if (!covers.length) lay(piece);
+      else cutToCells(piece, fine => splitAtSeams(fine, covers, lay), COVER_CELL);
     });
   }
   return { position, normal };

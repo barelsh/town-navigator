@@ -4,7 +4,8 @@ export const MIN_DRIVABLE_LAYER = 3; // service roads and above; excludes tracks
 
 const LANE_WIDTH = 3.5;
 
-const ASPHALT = 0x3b3f46, PAVERS = 0x8f8a80, CONCRETE = 0xa9a9a4, DIRT = 0x9a7b54;
+export const CONCRETE = 0xa9a9a4;
+const ASPHALT = 0x3b3f46, PAVERS = 0x8f8a80, DIRT = 0x9a7b54;
 const FOOTPATH = 0xc9c4b8, CYCLE_LANE = 0xa8584a;
 
 /** Every road color in a fixed order, so a (layer, color) pair always gets the same surface height. */
@@ -15,6 +16,15 @@ export function roadRank({ layer, color }: Pick<RoadStyle, 'layer' | 'color'>): 
   const index = ROAD_COLORS.indexOf(color as (typeof ROAD_COLORS)[number]);
   return layer * ROAD_COLORS.length + (index < 0 ? 0 : index);
 }
+
+const ROAD_BASE_Y = 0.05;
+export const ROAD_RANK_GAP = 0.004; // meters; fixed per (layer, color) so tiles line up
+
+/** Height of the center lines, above every road surface. */
+export const ROAD_LINE_Y = ROAD_BASE_Y + ROAD_RANKS * ROAD_RANK_GAP;
+
+/** A road surface's height above the ground or deck under it. */
+export const roadSurfaceY = (style: Pick<RoadStyle, 'layer' | 'color'>): number => ROAD_BASE_Y + roadRank(style) * ROAD_RANK_GAP;
 
 export interface RoadStyle {
   width: number; // meters

@@ -15,6 +15,7 @@ import { createLabelKit, type LabelKit } from './streetLabels.ts';
 import { addSurfaces, createSurfaceKit, type SurfaceKit } from './surfaces.ts';
 import { createTreeKit, type TreeKit } from './treeModels.ts';
 import { addTrees, plantTrees } from './trees.ts';
+import { addTunnels, coverOf, createTunnelKit, planBores, type Bore, type TunnelKit } from './tunnels.ts';
 import { addWater, createWaterKit, type WaterKit } from './water.ts';
 
 /** Textures and materials that every chunk reuses. Built once. */
@@ -30,6 +31,7 @@ export interface TownKit {
   trees: TreeKit;       // the six tree geometries and their material
   playsets: PlaysetKit; // the playground playset's geometries and materials
   ground: HeightField;  // the loaded tiles' heights; heightAt is flat 0 while Heights is off
+  tunnels: TunnelKit;   // concrete, arch and light strip materials
   terrain: THREE.Material; // dry earth for the terrain meshes
 }
 
@@ -46,7 +48,8 @@ export interface TownChunk {
   segments: StreetSegment[];
   junctions: WorldJunction[]; // from the tile's junctions list; none in whole-town mode
   pickTargets: Map<THREE.Object3D, BuildingFeature>;
-  occluders: THREE.Mesh[]; // building meshes, for camera collision
+  occluders: THREE.Mesh[]; // building meshes and tunnel interiors, for camera collision
+  bores: Bore[]; // the tile's tunnels, with Heights on
   tallestBuilding: number;
   setAppearance(appearance: Appearance): void;
   setGround(ground: GroundDetail): void;
@@ -68,6 +71,7 @@ export function createTownKit(renderer: THREE.WebGLRenderer, ground: HeightField
     trees: createTreeKit(),
     playsets: createPlaysetKit(),
     ground,
+    tunnels: createTunnelKit(),
     terrain: createTerrainMaterial(renderer.capabilities.getMaxAnisotropy()),
   };
 }
@@ -79,10 +83,14 @@ export function buildChunk(
   const group = new THREE.Group();
   // The heights join heightAt whether or not Heights is on; only the mesh depends on it.
   if (heights && spot) kit.ground.add(spot.tx, spot.ty, heights);
+  // The covers join it before anything is laid on it. Bores need their tile's own heights.
+  const plan = planBores(heights && spot ? features : [], kit.ground);
+  if (spot) kit.ground.setCovers(spot.tx, spot.ty, plan.bores.map(coverOf));
   const terrain = heights && spot && kit.ground.enabled ? buildTerrain(kit.ground, spot.tx, spot.ty, spot.size, kit.terrain) : undefined;
   if (terrain) group.add(terrain);
   const buildings = addBuildings(group, features, kit, appearance, kit.ground);
-  const roads = addRoads(group, features, kit);
+  const roads = addRoads(group, features, kit, plan);
+  const tunnels = addTunnels(group, plan.bores, kit.tunnels, kit.ground);
   const groundDetail = new THREE.Group(); // the surfaces, water, trees and playsets
   group.add(groundDetail);
   const surfaces = addSurfaces(groundDetail, features, kit.surfaces, kit.ground);
@@ -97,7 +105,8 @@ export function buildChunk(
     segments: roads.segments,
     junctions: toWorldJunctions(junctions),
     pickTargets: buildings.pickTargets,
-    occluders: [...buildings.pickTargets.keys()].filter(object => object instanceof THREE.Mesh),
+    occluders: [...[...buildings.pickTargets.keys()].filter(object => object instanceof THREE.Mesh), ...tunnels.occluders],
+    bores: plan.bores,
     tallestBuilding: buildings.tallestBuilding,
     setAppearance: buildings.setAppearance,
     setGround: next => { groundDetail.visible = next === 'detailed'; },
@@ -108,6 +117,7 @@ export function buildChunk(
       group.removeFromParent();
       if (heights && spot) kit.ground.remove(spot.tx, spot.ty);
       terrain?.geometry.dispose();
+      tunnels.dispose();
       buildings.dispose();
       roads.dispose();
       surfaces.dispose();

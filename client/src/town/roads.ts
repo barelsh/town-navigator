@@ -1,13 +1,12 @@
 import * as THREE from 'three';
 import type { RoadFeature, TownFeature } from '@town-navigator/shared';
 import type { Point2 } from './geometry.ts';
-import type { HeightField } from '../scene/heightField.ts';
-import { drapeTriangles } from './drape.ts';
-import { BRIDGE_SIDE_COLOR, MIN_DRIVABLE_LAYER, ROAD_RANKS, deckAt, gradeKindOf, gradeOf, onewayOf, roadRank, roadStyle, type RoadStyle } from './roadStyles.ts';
+import type { HeightField, Portal } from '../scene/heightField.ts';
+import { clip, drapeTriangles, type P } from './drape.ts';
+import { BRIDGE_SIDE_COLOR, MIN_DRIVABLE_LAYER, ROAD_LINE_Y, ROAD_RANK_GAP, deckAt, gradeKindOf, gradeOf, onewayOf, roadStyle, roadSurfaceY, type RoadStyle } from './roadStyles.ts';
+import { archOf, COVER_STEP, framesOf, SLAB, tunnelDeck, type BorePlan } from './tunnels.ts';
 import { createStreetLabels, type LabelKit, type StreetLabels } from './streetLabels.ts';
 
-const ROAD_BASE_Y = 0.05;
-const ROAD_RANK_GAP = 0.004; // meters; fixed per (layer, color) so tiles line up
 const LINE_WIDTH = 0.25;
 const DASH_LENGTH = 2.2;
 const DASH_SPACING = 5;
@@ -15,8 +14,7 @@ const JOINT_SEGMENTS = 12;
 const DECK_STEP = 10;     // meters between the samples of a graded deck
 const BRIDGE_SIDE = 0.8;  // meters of side face under a bridge deck
 
-/** Height of the center lines, above every road surface. */
-export const ROAD_LINE_Y = ROAD_BASE_Y + ROAD_RANKS * ROAD_RANK_GAP;
+export { ROAD_LINE_Y };
 
 export interface StreetSegment {
   ax: number;
@@ -31,6 +29,17 @@ export interface StreetSegment {
   /** World height of the deck at a and b, on bridge and tunnel segments with Heights on (TN-51). */
   ya?: number;
   yb?: number;
+  /** World heights of that deck at evenly spaced points from a to b, both included: a tunnel's deck dips between its ends (TN-54). */
+  ys?: number[];
+  /** The segment runs in a bore, which gives the drivable height from wall to wall. */
+  inBore?: true;
+}
+
+/** The deck's height a fraction t of the way from a to b, for a segment with `ya` and `yb`. */
+export function deckOf({ ya, yb, ys }: StreetSegment, t: number): number {
+  if (!ys || ys.length < 2) return ya! + (yb! - ya!) * t;
+  const at = t * (ys.length - 1), i = Math.min(Math.floor(at), ys.length - 2);
+  return ys[i] + (ys[i + 1] - ys[i]) * (at - i);
 }
 
 export interface StartPosition {
@@ -100,6 +109,19 @@ export function addDisc(out: number[], x: number, z: number, radius: number): vo
   for (let i = 0; i < JOINT_SEGMENTS; i++) out.push(x, 0, z, ...point(i + 1), ...point(i));
 }
 
+const GATE_TOLERANCE = 0.5; // meters between a road's end and the portal it runs into
+
+/** The part of flat triangles that lies in front of a portal. Keeps the winding. */
+function keepOutside(flat: number[], gate: Portal): number[] {
+  const out: number[] = [];
+  for (let k = 0; k + 8 < flat.length; k += 9) {
+    const tri: P[] = [[flat[k], -flat[k + 2]], [flat[k + 3], -flat[k + 5]], [flat[k + 6], -flat[k + 8]]];
+    const kept = clip(tri, ([x, n]) => -((x - gate.x) * gate.dx + (-n - gate.z) * gate.dz));
+    for (let c = 1; c + 1 < kept.length; c++) for (const [x, n] of [kept[0], kept[c], kept[c + 1]]) out.push(x, 0, -n);
+  }
+  return out;
+}
+
 /** A quad from a to b like addQuad, with a height at each end. */
 function addSlopedQuad(out: number[], ax: number, ay: number, az: number, bx: number, by: number, bz: number, halfWidth: number): void {
   const length = Math.hypot(bx - ax, bz - az);
@@ -148,15 +170,15 @@ function addLiftedDisc(out: number[], normals: number[], field: HeightField, x: 
 /** One point of a graded deck's profile. */
 interface DeckPoint { x: number; z: number; y: number }
 
-/** Resamples a piece's points to at most DECK_STEP apart, with the deck's height (above the datum, the ground clamping it). */
-function deckProfile(points: Point2[], height: (d: number, x: number, z: number) => number): DeckPoint[] {
+/** Resamples a piece's points to at most `step` apart, with the deck's height (above the datum, the ground clamping it). */
+export function deckProfile(points: Point2[], height: (d: number, x: number, z: number) => number, step = DECK_STEP): DeckPoint[] {
   const out: DeckPoint[] = [];
   let travelled = 0;
   for (let i = 0; i < points.length - 1; i++) {
     const [ax, az] = points[i], [bx, bz] = points[i + 1];
     const length = Math.hypot(bx - ax, bz - az);
     if (length === 0) continue;
-    const steps = Math.ceil(length / DECK_STEP);
+    const steps = Math.ceil(length / step);
     for (let k = i === 0 || out.length === 0 ? 0 : 1; k <= steps; k++) {
       const t = k / steps, x = ax + (bx - ax) * t, z = az + (bz - az) * t;
       out.push({ x, z, y: height(travelled + length * t, x, z) });
@@ -167,7 +189,7 @@ function deckProfile(points: Point2[], height: (d: number, x: number, z: number)
 }
 
 /** The deck height under (x, z): the closest stretch of the profile, interpolated. */
-function profileY(profile: DeckPoint[], x: number, z: number): number {
+export function profileY(profile: DeckPoint[], x: number, z: number): number {
   let best = profile[0]?.y ?? 0, closest = Infinity;
   for (let i = 0; i + 1 < profile.length; i++) {
     const a = profile[i], b = profile[i + 1];
@@ -180,7 +202,7 @@ function profileY(profile: DeckPoint[], x: number, z: number): number {
 }
 
 /** Appends a triangle list's flat face normals. */
-function pushFaceNormals(positions: number[], from: number, normals: number[]): void {
+export function pushFaceNormals(positions: number[], from: number, normals: number[]): void {
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   for (let i = from; i + 8 < positions.length; i += 9) {
     a.set(positions[i], positions[i + 1], positions[i + 2]);
@@ -207,7 +229,8 @@ export interface StartMatch extends StartPosition {
 export function findStart(segments: StreetSegment[], target: { x: number; z: number }): StartMatch {
   let best: StartMatch = { x: target.x, z: target.z, heading: 0, name: undefined, distance: 0 }; // no drivable road
   let closest = Infinity;
-  for (const { ax, az, bx, bz, drivable, name, ya, yb } of segments) {
+  for (const segment of segments) {
+    const { ax, az, bx, bz, drivable, name, ya, yb } = segment;
     if (!drivable) continue;
     const dx = bx - ax, dz = bz - az;
     const t = THREE.MathUtils.clamp(((target.x - ax) * dx + (target.z - az) * dz) / (dx * dx + dz * dz), 0, 1);
@@ -215,7 +238,7 @@ export function findStart(segments: StreetSegment[], target: { x: number; z: num
     const distance = Math.hypot(x - target.x, z - target.z);
     if (distance < closest) {
       closest = distance;
-      best = { x, z, heading: Math.atan2(dx, dz), name, distance, ...(ya !== undefined && yb !== undefined ? { y: ya + (yb - ya) * t } : {}) };
+      best = { x, z, heading: Math.atan2(dx, dz), name, distance, ...(ya !== undefined && yb !== undefined ? { y: deckOf(segment, t) } : {}) };
     }
   }
   return best;
@@ -234,12 +257,14 @@ export function addRoads(
   parent: THREE.Object3D,
   features: TownFeature[],
   kit: { roads: RoadKit; labels: LabelKit; ground?: HeightField },
+  tunnels: Pick<BorePlan, 'hidden' | 'boreOf'> = { hidden: new Set(), boreOf: new Map() },
 ): RoadNetwork {
   const field = kit.ground?.enabled ? kit.ground : undefined;
   const labels = createStreetLabels(parent, kit.labels);
   const segments: StreetSegment[] = [];
   const buckets = new Map<string, SurfaceBucket>();
   const linePositions: number[] = [];
+  const flatLines: number[] = []; // dashes near a tunnel's cover, still flat: cut to the ground like a road
   const sidePositions: number[] = [];
   const sideNormals: number[] = [];
 
@@ -255,34 +280,48 @@ export function addRoads(
 
   for (const road of features.filter(isRoad)) {
     const style = roadStyle(road.properties);
-    if (!style) continue;
+    if (!style || tunnels.hidden.has(road)) continue;
 
     const points = road.geometry.coordinates.map(([x, y]): Point2 => [x, -y]);
     const bucket = bucketOf(style);
-    const surfaceY = ROAD_BASE_Y + roadRank(style) * ROAD_RANK_GAP; // above the ground, per (layer, color)
+    const surfaceY = roadSurfaceY(style); // above the ground, per (layer, color)
     const halfWidth = style.width / 2;
-    const grade = field ? gradeOf(road.properties) : null;
+    const bore = tunnels.boreOf.get(road);
+    const grade = field ? bore?.grade ?? gradeOf(road.properties) : null; // a bore's grade also takes in its ramps
     const kind = gradeKindOf(road.properties);
     const drivable = style.layer >= MIN_DRIVABLE_LAYER;
     let travelled = 0;
     let roadHeight: ((x: number, z: number) => number) | undefined = field && ((x, z) => field.heightAt(x, z)); // for labels
     let deck: DeckPoint[] | undefined;
-    // The straight grade above the datum, clamped by the ground under it: a bridge is never lower than the ground, a tunnel never higher.
+    // The straight grade above the datum, clamped by the bare ground under it: a bridge is never lower than the ground.
+    // A tunnel dips under it to make room for its bore.
     const deckHeight = (d: number, x: number, z: number) => {
-      const straight = deckAt(grade!, d) - field!.datum, ground = field!.heightAt(x, z);
-      return kind === 'tunnel' ? Math.min(straight, ground) : Math.max(straight, ground);
+      const ground = field!.groundAt(x, z);
+      if (kind === 'tunnel') return tunnelDeck(grade!, grade!.s0 + grade!.dir * d, ground + field!.datum, archOf(style.layer).crown + SLAB) - field!.datum;
+      return Math.max(deckAt(grade!, d) - field!.datum, ground);
     };
+    const deckStep = kind === 'tunnel' ? COVER_STEP : DECK_STEP; // a bore's points, so road and walkways bend together
+
+    // The portals this road runs up to: it stops there, instead of climbing onto the earth over the tunnel.
+    const ends = [points[0], points[points.length - 1]];
+    const gates = !field || (grade && kind) ? [] : ends.flatMap(([x, z]) => field.coversIn(x, z, x, z)
+      .flatMap(c => c.portals.filter(p => Math.hypot(p.x - x, p.z - z) <= GATE_TOLERANCE)));
 
     if (field && grade && kind) {
-      // A graded piece: the deck on its straight grade, sampled every 10 m, never cut to the terrain's cells.
-      const laid = deckProfile(points, deckHeight);
+      // A graded piece: the deck on its straight grade, sampled every 10 m (2.5 m in a tunnel), never cut to the terrain's cells.
+      const laid = deckProfile(points, deckHeight, deckStep);
       deck = laid;
       roadHeight = (x, z) => profileY(laid, x, z);
+      const edges = kind === 'tunnel' && laid.length > 1 ? framesOf(laid) : null; // mitred like the bore's walkways, so bends leave no gap
       for (let i = 0; i + 1 < laid.length; i++) {
         const a = laid[i], b = laid[i + 1];
         if (a.x === b.x && a.z === b.z) continue;
         const from = bucket.fixed.length;
-        addSlopedQuad(bucket.fixed, a.x, a.y + surfaceY, a.z, b.x, b.y + surfaceY, b.z, halfWidth);
+        if (edges) {
+          const corner = (f: (typeof edges)[number], u: number) => [f.at.x + f.nx * u, f.at.y + surfaceY, f.at.z + f.nz * u];
+          const [f, g] = [edges[i], edges[i + 1]], far = [corner(f, halfWidth), corner(g, -halfWidth)];
+          bucket.fixed.push(...far[0], ...corner(f, -halfWidth), ...far[1], ...far[0], ...far[1], ...corner(g, halfWidth));
+        } else addSlopedQuad(bucket.fixed, a.x, a.y + surfaceY, a.z, b.x, b.y + surfaceY, b.z, halfWidth);
         pushFaceNormals(bucket.fixed, from, bucket.fixedNormals);
         if (kind === 'bridge') {
           // Two vertical faces down the outer edges, 0.8 m deep.
@@ -300,7 +339,17 @@ export function addRoads(
         }
       }
     } else if (field) {
-      for (const [x, z] of points) addLiftedDisc(bucket.fixed, bucket.fixedNormals, field, x, z, halfWidth, surfaceY);
+      for (const [x, z] of points) {
+        if (!field.coversIn(x - halfWidth, z - halfWidth, x + halfWidth, z + halfWidth).length) {
+          addLiftedDisc(bucket.fixed, bucket.fixedNormals, field, x, z, halfWidth, surfaceY);
+          continue;
+        }
+        // A cover bends and steps under the disc: cut it to the ground like the road itself.
+        const disc: number[] = [];
+        addDisc(disc, x, z, halfWidth);
+        const gate = gates.find(g => Math.hypot(x - g.x, z - g.z) <= halfWidth + GATE_TOLERANCE);
+        bucket.positions.push(...(gate ? keepOutside(disc, gate) : disc));
+      }
     } else {
       points.forEach(([x, z]) => addDisc(bucket.positions, x, z, halfWidth));
     }
@@ -314,7 +363,16 @@ export function addRoads(
       const [ax, az] = points[i], [bx, bz] = points[i + 1];
       const length = Math.hypot(bx - ax, bz - az);
       if (length === 0) continue;
-      if (!deck) addQuad(bucket.positions, ax, az, bx, bz, halfWidth);
+      if (!deck) {
+        const quad: number[] = [];
+        addQuad(quad, ax, az, bx, bz, halfWidth);
+        const gate = gates.find(g => {
+          const near = Math.min(Math.hypot(ax - g.x, az - g.z), Math.hypot(bx - g.x, bz - g.z));
+          const inward = Math.max((ax - g.x) * g.dx + (az - g.z) * g.dz, (bx - g.x) * g.dx + (bz - g.z) * g.dz);
+          return near <= halfWidth + GATE_TOLERANCE && inward <= halfWidth; // else it leaves the portal over the hill
+        });
+        bucket.positions.push(...(gate ? keepOutside(quad, gate) : quad));
+      }
       const segment: StreetSegment = {
         ax, az, bx, bz,
         halfWidth,
@@ -325,10 +383,18 @@ export function addRoads(
       if (deck) { // the deck height at the segment's ends, for surfaceAt
         segment.ya = deckHeight(deckTravelled, ax, az);
         segment.yb = deckHeight(deckTravelled + length, bx, bz);
+        const pieces = Math.ceil(length / deckStep);
+        segment.ys = Array.from({ length: pieces + 1 }, (_, k) => {
+          const t = k / pieces;
+          return deckHeight(deckTravelled + length * t, ax + (bx - ax) * t, az + (bz - az) * t);
+        });
+        if (bore) segment.inBore = true;
       }
       segments.push(segment);
       deckTravelled += length;
-      if (style.line) addDashes(linePositions, ax, az, bx, bz, length, travelled, lineHeight);
+      const covered = !deck && field && field.coversIn(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz)).length > 0;
+      if (style.line && covered) addDashes(flatLines, ax, az, bx, bz, length, travelled);
+      else if (style.line) addDashes(linePositions, ax, az, bx, bz, length, travelled, lineHeight);
       travelled += length;
     }
 
@@ -338,7 +404,7 @@ export function addRoads(
   const meshes: THREE.Mesh[] = [];
   // Each (layer, color) pair has a fixed height, so overlapping road surfaces don't flicker and tiles line up.
   for (const { layer, color, positions, fixed, fixedNormals } of buckets.values()) {
-    const offset = ROAD_BASE_Y + roadRank({ layer, color }) * ROAD_RANK_GAP;
+    const offset = roadSurfaceY({ layer, color });
     let surface: THREE.Mesh;
     if (field) {
       const laid = drapeTriangles(positions, field, offset);
@@ -366,6 +432,7 @@ export function addRoads(
     meshes.push(sides);
   }
 
+  if (field && flatLines.length) for (const v of drapeTriangles(flatLines, field, ROAD_LINE_Y).position) linePositions.push(v);
   if (linePositions.length) {
     const centerLines = flatMesh(linePositions, kit.roads.line);
     if (!field) centerLines.position.y = ROAD_LINE_Y; // draped lines carry their heights
