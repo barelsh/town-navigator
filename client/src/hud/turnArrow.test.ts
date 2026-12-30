@@ -72,18 +72,18 @@ test('buildArrowArrays makes one mesh: three ribbons and a double head, all arra
 });
 
 test('buildArrowArrays uses the given colour for halo, body and head; core stays white', async () => {
-  const { CYAN, VIOLET } = await import('./turnArrow.ts');
+  const { ROUTE, QUEUED } = await import('./turnArrow.ts');
   const path = arrowPath(entry, eastExit);
   const n = path.length * 2;
   const colorAt = (a: { colors: number[] }, v: number) => a.colors.slice(v * 4, v * 4 + 4);
-  const cyan = buildArrowArrays(path, EAST, 0, CYAN);
-  assert.deepEqual(colorAt(cyan, 0), [...CYAN, 0.3]);          // halo
-  assert.deepEqual(colorAt(cyan, n), [...CYAN, 1]);            // body
-  assert.deepEqual(colorAt(cyan, 2 * n), [1, 1, 1, 0.9]);      // core
-  assert.deepEqual(colorAt(cyan, 3 * n), [...CYAN, 0.3]);      // head halo
-  assert.deepEqual(colorAt(cyan, 3 * n + 3), [...CYAN, 1]);    // solid head
-  // Without a colour it is TN-37's violet, exactly as before.
-  assert.deepEqual(colorAt(buildArrowArrays(path, EAST), n), [...VIOLET, 1]);
+  const blue = buildArrowArrays(path, EAST, 0, ROUTE);
+  assert.deepEqual(colorAt(blue, 0), [...ROUTE, 0.3]);          // halo
+  assert.deepEqual(colorAt(blue, n), [...ROUTE, 1]);            // body
+  assert.deepEqual(colorAt(blue, 2 * n), [1, 1, 1, 0.9]);      // core
+  assert.deepEqual(colorAt(blue, 3 * n), [...ROUTE, 0.3]);      // head halo
+  assert.deepEqual(colorAt(blue, 3 * n + 3), [...ROUTE, 1]);    // solid head
+  // Without a colour it is the queued turn's magenta.
+  assert.deepEqual(colorAt(buildArrowArrays(path, EAST), n), [...QUEUED, 1]);
 });
 
 test('buildRibbonArrays: n points → 2n vertices per layer, along counts meters, pieces stay separate', async () => {

@@ -153,6 +153,15 @@ export function createFavoritesDialog(options: FavoritesDialogOptions): Favorite
     pos.textContent = formatPlace(favorite);
     main.append(pos);
 
+    // While renaming, the keys that end it take the buttons' place.
+    if (editingId === favorite.id) {
+      const keys = document.createElement('div');
+      keys.className = 'fav-keys';
+      keys.append('Enter to save', document.createElement('br'), 'Esc to cancel');
+      row.append(main, keys);
+      return row;
+    }
+
     const rename = document.createElement('button');
     rename.type = 'button';
     rename.className = 'icon-btn';

@@ -1,6 +1,6 @@
-// The route on the road while navigating (TN-40): a thin cyan line in the car's lane for the next 500 m, and cyan turn
+// The route on the road while navigating (TN-40): a thin blue line in the car's lane for the next 500 m, and blue turn
 // arrows in TN-37's style at the next 2 junctions where the route turns. Two meshes, one draw call each, sharing the
-// glow material of the violet arrow.
+// glow material of the magenta arrow.
 //
 // The line is rebuilt when the car has moved 25 m along the route, or when the route, the road graph or the arrowed
 // zones change; the arrows only when the set of arrowed junctions (or the queued turn riding on one) changes.

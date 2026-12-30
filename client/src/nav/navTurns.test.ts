@@ -121,28 +121,28 @@ test('the start U-turn, on a road and not at a junction, gets no arrow', () => {
   assert.deepEqual(upcomingTurns(graph, route, 0).map(t => t.index), [1]);
 });
 
-test('the on-route zone builds a rim along the given path instead of the full cyan arrow', () => {
+test('the on-route zone builds a rim along the given path instead of the full blue arrow', () => {
   const route = routeOf(ALL);
   const turns = upcomingTurns(graph, route, 0);
   const full = (n: number) => n * 2 * 3 + 6;   // three layers and the double head
   const rim = (n: number) => n * 4 + 6;         // one layer in two strips, and the head's frame
   const plain = turnArrays(turns, null, 0.2);
   assert.equal(plain.along.length, full(turns[0].path.length) + full(turns[1].path.length));
-  // TN-37's violet path through the roundabout (here a copy of the cyan one, shifted): the rim follows it, not the cyan path.
-  const violet = turns[1].path.map(p => ({ x: p.x + 0.3, z: p.z }));
-  const ridden = turnArrays(turns, { zone: turns[1].zone, path: violet }, 0.2);
-  assert.equal(ridden.along.length, full(turns[0].path.length) + rim(violet.length));
+  // TN-37's white path through the roundabout (here a copy of the blue one, shifted): the rim follows it, not the blue path.
+  const white = turns[1].path.map(p => ({ x: p.x + 0.3, z: p.z }));
+  const ridden = turnArrays(turns, { zone: turns[1].zone, path: white }, 0.2);
+  assert.equal(ridden.along.length, full(turns[0].path.length) + rim(white.length));
   const rimStart = full(turns[0].path.length);
   const at = (v: number) => ({ x: ridden.positions[v * 3], z: ridden.positions[v * 3 + 2] });
-  const fromViolet = (v: number) => Math.hypot(at(v).x - violet[0].x, at(v).z - violet[0].z);
-  // Cyan, 45%; each strip runs from violet's body edge (0.6 m) out to 1.8 m, so the rim is 3.6 m wide and open in the middle.
-  assert.deepEqual(ridden.colors.slice(rimStart * 4, rimStart * 4 + 4).map(v => +v.toFixed(3)), [0.133, 0.827, 0.933, 0.45]);
-  const n = violet.length;
-  assert.ok(Math.abs(fromViolet(rimStart) - 1.8) < 1e-6 && Math.abs(fromViolet(rimStart + 1) - RIM_GAP / 2) < 1e-6);
-  assert.ok(Math.abs(fromViolet(rimStart + 2 * n) - 1.8) < 1e-6 && Math.abs(fromViolet(rimStart + 2 * n + 1) - RIM_GAP / 2) < 1e-6);
+  const fromWhite = (v: number) => Math.hypot(at(v).x - white[0].x, at(v).z - white[0].z);
+  // Blue, 45%; each strip runs from white's body edge (0.6 m) out to 1.8 m, so the rim is 3.6 m wide and open in the middle.
+  assert.deepEqual(ridden.colors.slice(rimStart * 4, rimStart * 4 + 4).map(v => +v.toFixed(3)), [0.227, 0.455, 1, 0.45]);
+  const n = white.length;
+  assert.ok(Math.abs(fromWhite(rimStart) - 1.8) < 1e-6 && Math.abs(fromWhite(rimStart + 1) - RIM_GAP / 2) < 1e-6);
+  assert.ok(Math.abs(fromWhite(rimStart + 2 * n) - 1.8) < 1e-6 && Math.abs(fromWhite(rimStart + 2 * n + 1) - RIM_GAP / 2) < 1e-6);
   assert.ok(Math.abs(Math.hypot(at(rimStart).x - at(rimStart + 2 * n).x, at(rimStart).z - at(rimStart + 2 * n).z) - 3.6) < 1e-6);
-  // The head's frame: an outer tip 0.9 m past violet's, and violet's own tip inside.
-  const end = violet.at(-1)!, last = ridden.along.length;
+  // The head's frame: an outer tip 0.9 m past white's, and white's own tip inside.
+  const end = white.at(-1)!, last = ridden.along.length;
   const tipOut = at(last - 5), tipIn = at(last - 2);
   assert.ok(Math.abs(Math.hypot(tipOut.x - end.x, tipOut.z - end.z) - (HEAD.length + RIM_HEAD.grow)) < 1e-6);
   assert.ok(Math.abs(Math.hypot(tipIn.x - end.x, tipIn.z - end.z) - HEAD.length) < 1e-6);

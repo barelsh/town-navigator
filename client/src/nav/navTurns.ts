@@ -5,7 +5,7 @@
 // the right-hand side of a car going (dx, dz) is (-dz, dx).
 
 import { exitLanePoint, laneOffset, routeHeading, routeThrough, type LanePoint, type Vec2 } from '../car/turnRoute.ts';
-import { buildArrowArrays, buildRimArrays, appendArrays, CYAN, type ArrowArrays } from '../hud/turnArrow.ts';
+import { buildArrowArrays, buildRimArrays, appendArrays, ROUTE, type ArrowArrays } from '../hud/turnArrow.ts';
 import type { Height } from '../scene/lift.ts';
 import type { RoadGraph, Zone, ZoneExit } from '../town/roadGraph.ts';
 import { roadStyle } from '../town/roadStyles.ts';
@@ -238,19 +238,19 @@ export function ringPath(c: Vec2, radius: number, samples = 32): Vec2[] {
   });
 }
 
-/** Where the driver's queued turn rides on the route: the zone, and TN-37's violet path through it. */
+/** Where the driver's queued turn rides on the route: the zone, and TN-37's magenta path through it. */
 export interface OnRoute { zone: Zone; path: Vec2[] }
 
 /**
- * The arrows' arrays: a full cyan arrow per turn, except at the zone where the queued turn is the route's, which gets
- * the cyan rim along the violet arrow's own path instead.
+ * The arrows' arrays: a full blue arrow per turn, except at the zone where the queued turn is the route's, which gets
+ * the blue rim along the magenta arrow's own path instead.
  */
 export function turnArrays(turns: NavTurn[], onRoute: OnRoute | null, y: Height): ArrowArrays {
   const out: ArrowArrays = { positions: [], colors: [], along: [], core: [], indices: [] };
   for (const turn of turns) {
     appendArrays(out, onRoute && onRoute.zone === turn.zone
       ? buildRimArrays(onRoute.path, routeHeading(onRoute.path), y)
-      : buildArrowArrays(turn.path, turn.heading, y, CYAN));
+      : buildArrowArrays(turn.path, turn.heading, y, ROUTE));
   }
   return out;
 }

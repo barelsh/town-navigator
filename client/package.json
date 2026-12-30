@@ -9,6 +9,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "@fontsource/ibm-plex-sans-hebrew": "6.0.0",
     "@town-navigator/shared": "*",
     "three": "0.160.0"
   },

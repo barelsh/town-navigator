@@ -8,182 +8,206 @@
 <body>
   <div id="status">Loading town…</div>
 
-  <div id="road-status" aria-live="polite"><span id="road-pill" hidden>AUTO-STEER</span><span id="turn-chip" hidden></span></div>
+  <div id="road-status" aria-live="polite"><span id="turn-chip" hidden></span></div>
 
-  <div id="hud">
-    <b>Town Navigator</b><br />
-    W / ↑ accelerate · S / ↓ brake/reverse<br />
-    A D / ← → steer · C switch camera<br />
-    With stick to roads: tap A D to choose the turn, hold to steer<br />
-    Click a building for details<br />
-    <kbd>P</kbd> settings · <kbd>V</kbd> building view · <kbd>G</kbd> ground · <kbd>H</kbd> heights<br />
-    <kbd>M</kbd> performance panel · <kbd>F</kbd> favorites · <kbd>B</kbd> tile map<br />
-    <kbd>R</kbd> stick to roads · <kbd>N</kbd> navigation<br />
-    Speed: <span id="speed">0</span> km/h
+  <div id="drive-bar">
+    <div class="speed"><span id="speed">0</span><span>km/h</span></div>
+    <div class="cell"><span>Limit</span><b id="limit"></b></div>
+    <button class="cell" id="road-pill" type="button" aria-pressed="false" aria-keyshortcuts="R" title="Stick to roads (R)"><span>Stick to roads</span><b id="steering">Off</b><kbd aria-hidden="true">R</kbd></button>
   </div>
 
   <div id="street" dir="rtl" hidden></div>
 
-  <!-- The navigation card, then the compass, in the top-right corner, so the road ahead stays clear. -->
+  <!-- The next turn and the destination, then the compass, in the top-right corner, so the road ahead stays clear. -->
   <div id="top-right">
-  <div id="nav-card" role="status" aria-live="polite" hidden></div>
-
-  <div id="compass">
-    <svg viewBox="-50 -50 100 100" aria-hidden="true">
-      <g id="compass-dial">
-        <circle r="47" fill="none" stroke="#fff" stroke-opacity="0.5" stroke-width="2" />
-        <g transform="translate(0 -34)"><text class="north">N</text></g>
-        <g transform="translate(34 0)"><text>E</text></g>
-        <g transform="translate(0 34)"><text>S</text></g>
-        <g transform="translate(-34 0)"><text>W</text></g>
-      </g>
-      <polygon points="0,-22 7,10 0,5 -7,10" fill="#ffd166" />
-    </svg>
-    <span id="compass-reading">0° N</span>
-    <div id="location" aria-label="Car location"><span>E</span><span id="location-x"></span><span>N</span><span id="location-y"></span></div>
-  </div>
+    <div id="nav-card" role="status" aria-live="polite" hidden></div>
+    <div id="compass">
+      <svg viewBox="-23 -23 46 46" aria-hidden="true">
+        <circle r="19"/><circle class="north" cy="-19" r="4"/>
+        <path id="compass-arrow" d="M0 -11L5.5 9L0 5.5L-5.5 9Z"/>
+      </svg>
+      <span id="compass-reading">0° N</span>
+      <div id="location" aria-label="Car location"><span>E</span><span id="location-x"></span><span>N</span><span id="location-y"></span></div>
+    </div>
   </div>
 
   <div id="building-tooltip" role="dialog" aria-label="Building details" hidden>
     <div class="tip-head">
       <span class="tip-icon" id="tip-icon"></span>
       <div class="tip-title" id="tip-title" dir="auto"></div>
-      <button id="tip-close" type="button" aria-label="Close">×</button>
+      <button id="tip-close" type="button" aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M2 2l16 16M18 2L2 18"/></svg></button>
     </div>
     <div class="tip-sub"><span class="swatch" id="tip-swatch"></span><span id="tip-group"></span><span id="tip-id"></span></div>
     <dl class="tip-facts" id="tip-facts"></dl>
     <dl class="tip-tags" id="tip-tags"></dl>
   </div>
 
-  <div id="navigation-wrap">
-    <button id="navigation-button" type="button" aria-label="Navigation" aria-keyshortcuts="N" aria-describedby="navigation-tip">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 4L4 11l7 2 2 7z"/></svg>
+  <nav id="tools" aria-label="Panels">
+    <button id="navigation-button" type="button" aria-label="Navigation" title="Navigation (N)" aria-keyshortcuts="N">
+      <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M21.5 2.5L2.5 10.4l8.6 2.5 2.5 8.6z"/></svg>
+      <kbd aria-hidden="true">N</kbd>
     </button>
-    <span id="navigation-tip" role="tooltip">Navigation <kbd>N</kbd></span>
-  </div>
-
-  <div id="tile-map-wrap">
-    <button id="tile-map-button" type="button" aria-label="Tile map" aria-keyshortcuts="B" aria-describedby="tile-map-tip-label">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5l6-2.5 6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/></svg>
+    <button id="tile-map-button" type="button" aria-label="Tile map" title="Tile map (B)" aria-keyshortcuts="B">
+      <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M2.5 6l5.6-2.6v14.8L2.5 20.8zM9.4 3.4l5.2 2.4v14.8l-5.2-2.4zM15.9 5.8l5.6-2.6v14.8l-5.6 2.6z"/></svg>
+      <kbd aria-hidden="true">B</kbd>
     </button>
-    <span id="tile-map-tip-label" role="tooltip">Tile map <kbd>B</kbd></span>
-  </div>
-
-  <div id="favorites-wrap">
-    <button id="favorites-button" type="button" aria-label="Favorites" aria-keyshortcuts="F" aria-describedby="favorites-tip">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17l-5.38 2.85 1.03-6L3.3 9.6l6-.9z"/></svg>
+    <button id="favorites-button" type="button" aria-label="Favorites" title="Favorites (F)" aria-keyshortcuts="F">
+      <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M12.0 1.8L14.7 9.0L22.4 9.4L16.3 14.2L18.4 21.7L12.0 17.4L5.5 21.7L7.6 14.2L1.5 9.4L9.2 9.0Z"/></svg>
+      <kbd aria-hidden="true">F</kbd>
     </button>
-    <span id="favorites-tip" role="tooltip">Favorites <kbd>F</kbd></span>
-  </div>
-
-  <div id="settings-wrap">
-    <button id="settings-button" type="button" aria-label="Settings" aria-keyshortcuts="P" aria-describedby="settings-tip">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    <button id="settings-button" type="button" aria-label="Settings" title="Settings (P)" aria-keyshortcuts="P">
+      <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M10.0 4.4L10.3 1.6L13.6 1.6L13.9 4.4L15.9 5.3L18.1 3.4L20.5 5.8L18.7 8.0L19.5 10.0L22.3 10.3L22.3 13.6L19.5 13.9L18.7 15.9L20.5 18.1L18.1 20.5L15.9 18.7L13.9 19.5L13.6 22.3L10.3 22.3L10.0 19.5L8.0 18.7L5.8 20.5L3.4 18.1L5.3 15.9L4.4 13.9L1.6 13.6L1.6 10.3L4.4 10.0L5.3 8.0L3.4 5.8L5.8 3.4L8.0 5.3ZM8.4 12a3.6 3.6 0 1 0 7.2 0a3.6 3.6 0 1 0 -7.2 0Z"/></svg>
+      <kbd aria-hidden="true">P</kbd>
     </button>
-    <span id="settings-tip" role="tooltip">Settings <kbd>P</kbd></span>
-  </div>
+    <button id="keys-button" type="button" aria-label="Keys" title="Keys (?)" aria-keyshortcuts="Shift+Slash">
+      <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M1.5 5h21v14h-21zM4.5 8v2h2V8zM8.8 8v2h2V8zM13.2 8v2h2V8zM17.5 8v2h2V8zM4.5 11.2v2h2v-2zM8.8 11.2v2h2v-2zM13.2 11.2v2h2v-2zM17.5 11.2v2h2v-2zM7.5 14.6v2h9v-2z"/></svg>
+      <kbd aria-hidden="true">?</kbd>
+    </button>
+  </nav>
 
-  <dialog id="settings-dialog" aria-labelledby="settings-title">
+  <dialog class="panel" id="settings-dialog" aria-labelledby="settings-title">
     <form id="settings-form" novalidate>
-      <div class="dlg-head"><h3 id="settings-title">Settings</h3><button class="close" type="button" id="settings-close" aria-label="Close without saving">×</button></div>
-      <fieldset>
-        <legend>Starting point</legend>
+      <div class="dlg-head"><h3 id="settings-title">Settings</h3><button class="close" type="button" id="settings-close" aria-label="Close without saving"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M2 2l16 16M18 2L2 18"/></svg></button></div>
+      <div class="set" role="group" aria-labelledby="set-start">
+        <h4 id="set-start">Starting point</h4>
         <p class="hint">The car starts on the drivable road closest to this point. 0, 0 is the town center.</p>
-        <div class="coords">
-          <label for="settings-east">East (m)<input id="settings-east" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="settings-error"></label>
-          <label for="settings-north">North (m)<input id="settings-north" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="settings-error"></label>
+        <div class="two">
+          <label class="field" for="settings-east">East (m)<input id="settings-east" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="settings-error"></label>
+          <label class="field" for="settings-north">North (m)<input id="settings-north" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="settings-error"></label>
         </div>
         <p class="error" id="settings-error" hidden></p>
         <div class="preview" id="settings-preview" aria-live="polite"></div>
-        <div class="quick">
+        <div class="two">
           <button class="secondary" type="button" id="settings-use-car">Use car position</button>
           <button class="secondary" type="button" id="settings-reset">Reset to 0, 0</button>
         </div>
-      </fieldset>
-      <fieldset>
-        <legend>Monitoring</legend>
-        <label class="check" for="settings-monitoring"><input type="checkbox" id="settings-monitoring" aria-keyshortcuts="M"> Show performance panel</label>
-        <p class="hint">Frame rate, frame time, memory (Chrome only), draw calls, triangles, and loaded geometries and textures. Shortcut <kbd>M</kbd>.</p>
-      </fieldset>
-      <fieldset>
-        <legend>Buildings</legend>
-        <div class="choices" role="radiogroup" aria-label="Buildings">
-          <label class="choice"><input type="radio" name="settings-appearance" value="realistic"><span class="choice-card"><b>Realistic</b><span>Detailed facades on apartments and schools</span></span></label>
-          <label class="choice"><input type="radio" name="settings-appearance" value="plain"><span class="choice-card"><b>Plain</b><span>Flat colored blocks, lighter to draw</span></span></label>
+      </div>
+      <div class="set">
+        <div class="row">
+          <h4>Buildings</h4>
+          <div class="choices" role="radiogroup" aria-label="Buildings">
+            <label class="choice"><input type="radio" name="settings-appearance" value="realistic"><span class="choice-card">Realistic</span></label>
+            <label class="choice"><input type="radio" name="settings-appearance" value="plain"><span class="choice-card">Plain</span></label>
+          </div>
         </div>
-      </fieldset>
-      <fieldset>
-        <legend>Ground</legend>
-        <div class="choices" role="radiogroup" aria-label="Ground">
-          <label class="choice"><input type="radio" name="settings-ground" value="detailed"><span class="choice-card"><b>Detailed</b><span>Parks, fields, parking lots and trees</span></span></label>
-          <label class="choice"><input type="radio" name="settings-ground" value="plain"><span class="choice-card"><b>Plain</b><span>Dry earth only, lighter to draw</span></span></label>
+        <p class="hint first">Detailed facades on apartments and schools</p>
+        <p class="hint plain">Flat colored blocks, lighter to draw</p>
+      </div>
+      <div class="set">
+        <div class="row">
+          <h4>Ground</h4>
+          <div class="choices" role="radiogroup" aria-label="Ground">
+            <label class="choice"><input type="radio" name="settings-ground" value="detailed"><span class="choice-card">Detailed</span></label>
+            <label class="choice"><input type="radio" name="settings-ground" value="plain"><span class="choice-card">Plain</span></label>
+          </div>
         </div>
-        <label class="check" for="settings-heights"><input type="checkbox" id="settings-heights" aria-keyshortcuts="H"> Heights <kbd>H</kbd></label>
+        <p class="hint first">Parks, fields, parking lots and trees</p>
+        <p class="hint plain">Dry earth only, lighter to draw</p>
+      </div>
+      <div class="set">
+        <label class="check" for="settings-heights">Heights <kbd>H</kbd><span class="state" aria-hidden="true"></span><input type="checkbox" role="switch" id="settings-heights" aria-keyshortcuts="H"></label>
         <p class="hint" id="settings-heights-hint"></p>
-      </fieldset>
-      <fieldset>
-        <legend>Driving</legend>
-        <div class="limit-row">
-          <input type="range" id="settings-limit-slider" min="10" max="150" step="1" aria-label="Speed limit" aria-describedby="settings-limit-facts">
-          <label class="limit-box" for="settings-limit-input"><input id="settings-limit-input" inputmode="numeric" autocomplete="off" aria-describedby="settings-limit-error settings-limit-facts">km/h</label>
+      </div>
+      <div class="set">
+        <div class="row">
+          <h4>Speed limit</h4>
+          <label class="field limit-box" for="settings-limit-input"><input id="settings-limit-input" inputmode="numeric" autocomplete="off" aria-describedby="settings-limit-error settings-limit-facts">km/h</label>
         </div>
+        <input type="range" id="settings-limit-slider" min="10" max="150" step="1" aria-label="Speed limit" aria-describedby="settings-limit-facts">
         <div class="scale" aria-hidden="true"><span>10</span><span>79</span><span>150</span></div>
         <p class="error" id="settings-limit-error" hidden></p>
         <p class="facts" id="settings-limit-facts"></p>
         <button class="link" type="button" id="settings-limit-reset">Reset to 79 km/h</button>
-        <label class="check" for="settings-road-lock"><input type="checkbox" id="settings-road-lock" aria-keyshortcuts="R"> Stick to roads</label>
-        <p class="hint">The car follows the road. <kbd>W</kbd> <kbd>S</kbd> set the speed, and tapping <kbd>A</kbd> <kbd>D</kbd> picks the turn at the next junction. Shortcut <kbd>R</kbd>.</p>
-      </fieldset>
-      <fieldset>
-        <legend>Car</legend>
+      </div>
+      <div class="set">
+        <label class="check" for="settings-road-lock">Stick to roads <kbd>R</kbd><span class="state" aria-hidden="true"></span><input type="checkbox" role="switch" id="settings-road-lock" aria-keyshortcuts="R"></label>
+        <p class="hint">The car follows the road. W S set the speed, and tapping A D picks the turn at the next junction.</p>
+      </div>
+      <div class="set">
+        <label class="check" for="settings-monitoring">Performance panel <kbd>M</kbd><span class="state" aria-hidden="true"></span><input type="checkbox" role="switch" id="settings-monitoring" aria-keyshortcuts="M"></label>
+        <p class="hint">Frame rate, frame time, memory (Chrome only), draw calls, triangles, and loaded geometries and textures.</p>
+      </div>
+      <div class="set">
+        <h4>Car</h4>
         <div class="car-preview" id="settings-car-preview"><span class="name" id="settings-car-name"></span><span class="size" id="settings-car-size"></span></div>
         <details class="cars-details" id="settings-cars-details">
           <summary id="settings-cars-summary">All cars</summary>
           <div class="cars" id="settings-cars" role="radiogroup" aria-label="Car"></div>
         </details>
-      </fieldset>
+      </div>
       <p class="saved-note" id="settings-note" hidden></p>
       <div class="actions">
-        <button class="secondary" type="button" id="settings-cancel">Cancel</button>
+        <button class="cancel" type="button" id="settings-cancel">Cancel</button>
         <button class="primary" type="submit" id="settings-save">Save</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="favorites-dialog" aria-labelledby="favorites-title">
-    <div class="dlg-head"><h3 id="favorites-title">Favorites</h3><button class="close" type="button" id="favorites-close" aria-label="Close">×</button></div>
+  <dialog class="panel" id="favorites-dialog" aria-labelledby="favorites-title">
+    <div class="dlg-head"><h3 id="favorites-title">Favorites</h3><button class="close" type="button" id="favorites-close" aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M2 2l16 16M18 2L2 18"/></svg></button></div>
     <div class="fav-save">
-      <button class="primary" type="button" id="favorites-save">☆ Save current location</button>
+      <button class="primary" type="button" id="favorites-save"><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M12.0 1.8L14.7 9.0L22.4 9.4L16.3 14.2L18.4 21.7L12.0 17.4L5.5 21.7L7.6 14.2L1.5 9.4L9.2 9.0Z"/></svg>Save current location</button>
       <p class="hint" id="favorites-hint"></p>
     </div>
     <ul class="fav-list" id="favorites-list"></ul>
     <p class="fav-note" id="favorites-note" hidden></p>
   </dialog>
 
-  <dialog id="navigation-dialog" aria-labelledby="navigation-title">
-    <div class="dlg-head"><h3 id="navigation-title">Navigate</h3><button class="close" type="button" id="navigation-close" aria-label="Close">×</button></div>
+  <dialog class="panel" id="navigation-dialog" aria-labelledby="navigation-title">
+    <div class="dlg-head"><h3 id="navigation-title">Navigate</h3><button class="close" type="button" id="navigation-close" aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M2 2l16 16M18 2L2 18"/></svg></button></div>
     <div class="nav-active" id="navigation-active" hidden>
-      <span>Navigating to <b id="navigation-dest" dir="auto"></b><br /><span class="nav-left" id="navigation-left"></span></span>
+      <span>Navigating to <b id="navigation-dest" dir="auto"></b><span class="nav-left" id="navigation-left"></span></span>
       <button class="stop" type="button" id="navigation-stop">Stop</button>
     </div>
     <p class="hint">Drive to a favorite along the shortest legal route. You steer, and the card and the road show each turn.</p>
     <ul class="nav-list" id="navigation-list"></ul>
   </dialog>
 
-  <dialog id="tile-map-dialog" aria-labelledby="tile-map-title">
-    <div class="dlg-head"><h3 id="tile-map-title">Town tiles</h3><button class="close" type="button" id="tile-map-close" aria-label="Close">×</button></div>
+  <dialog class="panel" id="tile-map-dialog" aria-labelledby="tile-map-title">
+    <div class="dlg-head"><h3 id="tile-map-title">Town tiles</h3><button class="close" type="button" id="tile-map-close" aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M2 2l16 16M18 2L2 18"/></svg></button></div>
     <p class="hint" id="tile-map-hint"></p>
     <div class="map-wrap"><canvas id="tile-map-canvas" aria-label="Tile map"></canvas><div id="tile-map-tip" hidden></div></div>
     <div class="tm-legend">
-      <span><i style="background:#ffd166"></i>loaded</span>
-      <span><i style="background:#1d222c;border:2px solid #ffd166"></i>loading</span>
-      <span><i style="background:#ff9c8a"></i>failed</span>
-      <span><i style="background:#3a414e"></i>not loaded</span>
-      <span><i style="border:1px dashed #a9b3bf"></i>town bounds</span>
-      <span><i style="border:1.5px dashed #fff"></i>3 × 3 around the car</span>
-      <span><i style="background:#22d3ee;height:3px;border-radius:2px;vertical-align:3px"></i>route</span>
+      <div>
+        <span><i class="loaded"></i>loaded <b id="tile-map-loaded"></b></span>
+        <span><i class="loading"></i>loading <b id="tile-map-loading"></b></span>
+        <span><i class="failed"></i>failed <b id="tile-map-failed"></b></span>
+        <span><i class="waiting"></i>not loaded <b id="tile-map-waiting"></b></span>
+      </div>
+      <div>
+        <span><i class="bounds"></i>town bounds</span>
+        <span><i class="near"></i>3 × 3 around the car</span>
+        <span><i class="route"></i>route</span>
+      </div>
     </div>
-    <div class="tm-foot" id="tile-map-foot"></div>
+    <div class="tm-foot" id="tile-map-foot"><b></b><span></span></div>
+  </dialog>
+
+  <dialog class="panel" id="keys-dialog" aria-labelledby="keys-title">
+    <div class="dlg-head"><h3 id="keys-title">Keys</h3><button class="close" type="button" id="keys-close" aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M2 2l16 16M18 2L2 18"/></svg></button></div>
+    <section>
+      <h4>Driving</h4>
+      <span><kbd>W</kbd><kbd>↑</kbd></span><span>accelerate</span>
+      <span><kbd>S</kbd><kbd>↓</kbd></span><span>brake/reverse</span>
+      <span><kbd>A</kbd><kbd>D</kbd><kbd>←</kbd><kbd>→</kbd></span><span>steer</span>
+      <span><kbd>C</kbd></span><span>switch camera</span>
+      <span><kbd>R</kbd></span><span>stick to roads</span>
+    </section>
+    <section>
+      <h4>Panels</h4>
+      <span><kbd>N</kbd></span><span>navigation</span>
+      <span><kbd>B</kbd></span><span>tile map</span>
+      <span><kbd>F</kbd></span><span>favorites</span>
+      <span><kbd>P</kbd></span><span>settings</span>
+      <span><kbd>M</kbd></span><span>performance panel</span>
+    </section>
+    <section>
+      <h4>View</h4>
+      <span><kbd>V</kbd></span><span>building view</span>
+      <span><kbd>G</kbd></span><span>ground</span>
+      <span><kbd>H</kbd></span><span>heights</span>
+    </section>
+    <p class="hint">Stick to roads: tap A D to choose the turn, hold to steer.<br />Click a building for details.</p>
   </dialog>
 
   <script type="module" src="/src/main.ts"></script>

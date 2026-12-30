@@ -1,8 +1,8 @@
 // The turn arrow's shape, kept apart from three.js so `node --test` can check it: the curved path through a junction
 // zone, and the vertex arrays of the ribbon layers and the head. glowRibbon.ts turns the arrays into a mesh.
 //
-// TN-37 draws the driver's queued turn in violet; the navigation overlay (TN-40) draws the route in cyan with the same
-// layers, plus a quieter line along the road and a cyan rim around a violet arrow that is on the route.
+// TN-37 draws the driver's queued turn in magenta; the navigation overlay (TN-40) draws the route in blue with the same
+// layers, plus a quieter line along the road and a blue rim around a magenta arrow that is on the route.
 //
 // Positions are world meters: x east, z south. A heading h faces (sin h, cos h) in x, z.
 
@@ -21,8 +21,8 @@ const prepared = (path: Vec2[], y: Height): Vec2[] => (typeof y === 'number' ? p
 export { ARROW_TAIL };
 export const SAMPLES = CURVE_SAMPLES;
 export type RGB = readonly [number, number, number];
-export const VIOLET: RGB = [0x9b / 255, 0x5c / 255, 1];
-export const CYAN: RGB = [0x22 / 255, 0xd3 / 255, 0xee / 255];
+export const QUEUED: RGB = [1, 0, 1]; // magenta: unlike anything in the town, and apart from the route's blue
+export const ROUTE: RGB = [0x3a / 255, 0x74 / 255, 1]; // --route in styles.css
 
 export interface Layer { width: number; color: readonly number[]; core: number }
 
@@ -32,24 +32,24 @@ export const layersOf = (color: RGB): readonly Layer[] => [
   { width: 1.2, color: [...color, 1], core: 0 },    // body
   { width: 0.35, color: [1, 1, 1, 0.9], core: 1 },  // flowing core
 ];
-export const LAYERS = layersOf(VIOLET);
+export const LAYERS = layersOf(QUEUED);
 export const HEAD = { width: 2.5, length: 2.4, halo: 0.6 };
 
 /** The route line: a quieter ribbon with no head. */
 export const LINE_LAYERS: readonly Layer[] = [
-  { width: 1.6, color: [...CYAN, 0.2], core: 0 },
-  { width: 0.8, color: [...CYAN, 0.55], core: 0 },
+  { width: 1.6, color: [...ROUTE, 0.2], core: 0 },
+  { width: 0.8, color: [...ROUTE, 0.55], core: 0 },
   { width: 0.25, color: [1, 1, 1, 0.7], core: 1 },
 ];
 
 /**
- * The cyan rim around a violet arrow that is on the route: wider than violet's halo, with a bigger head. The glow adds
- * to what is behind it, so the rim is hollow where violet's solid body and head are (`gap`): drawn under them it would
- * wash the violet out to white.
+ * The blue rim around a magenta arrow that is on the route: wider than the arrow's halo, with a bigger head. The glow adds
+ * to what is behind it, so the rim is hollow where the arrow's solid body and head are (`gap`): drawn under them it would
+ * tint the magenta blue.
  */
-export const RIM_LAYERS: readonly Layer[] = [{ width: 3.6, color: [...CYAN, 0.45], core: 0 }];
-export const RIM_HEAD = { grow: 0.9 }; // m around violet's head on every side
-export const RIM_GAP = 1.2;            // m: violet's body width, left open in the rim
+export const RIM_LAYERS: readonly Layer[] = [{ width: 3.6, color: [...ROUTE, 0.45], core: 0 }];
+export const RIM_HEAD = { grow: 0.9 }; // m around the arrow's head on every side
+export const RIM_GAP = 1.2;            // m: the arrow's body width, left open in the rim
 
 const facing = (heading: number): Vec2 => ({ x: Math.sin(heading), z: Math.cos(heading) });
 
@@ -142,7 +142,7 @@ function addTriangle(out: ArrowArrays, end: Vec2, heading: number, y: Height, ne
  * one geometry, one draw call. `heading` is the exit's, which the head points along. `color` tints the halo, body and
  * head; the core stays white.
  */
-export function buildArrowArrays(arrowPath: Vec2[], heading: number, y: Height = 0, color: RGB = VIOLET): ArrowArrays {
+export function buildArrowArrays(arrowPath: Vec2[], heading: number, y: Height = 0, color: RGB = QUEUED): ArrowArrays {
   const out = empty();
   const layers = layersOf(color);
   const path = prepared(arrowPath, y);
@@ -156,8 +156,8 @@ export function buildArrowArrays(arrowPath: Vec2[], heading: number, y: Height =
 }
 
 /**
- * The cyan rim around a violet arrow on the route: a 3.6 m ribbon open over violet's 1.2 m body, and around the head a
- * frame from violet's solid head out to a triangle `RIM_HEAD.grow` larger on every side (its two slanted sides).
+ * The blue rim around a magenta arrow on the route: a 3.6 m ribbon open over the arrow's 1.2 m body, and around the head a
+ * frame from the arrow's solid head out to a triangle `RIM_HEAD.grow` larger on every side (its two slanted sides).
  */
 export function buildRimArrays(rimPath: Vec2[], heading: number, height: Height = 0): ArrowArrays {
   const out = empty();

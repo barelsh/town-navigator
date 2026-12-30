@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { BuildingInfo } from '../town/buildingInfo.ts';
 
-const GAP = 14;         // pixels between the panel and its point
+const GAP = 21;         // pixels between the panel and its point
 const MARGIN = 12;      // pixels kept clear at the screen edges
 const CARET_INSET = 14; // pixels the caret stays from the panel's corners
 
@@ -73,7 +73,7 @@ export function createBuildingTooltip(): BuildingTooltip {
       title.textContent = info.title;
       swatch.style.background = `#${info.color.toString(16).padStart(6, '0')}`;
       group.textContent = info.group;
-      id.textContent = `· ${info.id}`;
+      id.textContent = info.id;
 
       facts.replaceChildren();
       addFact(facts, 'Height', `${info.height} m`, info.heightSource);

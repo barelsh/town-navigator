@@ -5,7 +5,7 @@
 import type { Route, RouteRequest } from '@town-navigator/shared';
 import type { Favorite } from '../settings/settingsStore.ts';
 import {
-  GLYPH, THEN_GAP, formatLength, nextManeuvers, project, toBearing, toWorldRoute, turnText, wrap, type WorldRoute,
+  GLYPH, THEN_GAP, nextManeuvers, project, toBearing, toWorldRoute, turnText, wrap, type WorldRoute,
 } from './routeProgress.ts';
 
 export const OFF_ROUTE_M = 20;     // m from the route line ...
@@ -254,6 +254,3 @@ export function createNavigation({ requestRoute, pose, onEvent }: NavigationOpti
   };
   return api;
 }
-
-/** Straight-line distance text for the dialog's rows. */
-export const awayText = (meters: number) => `${formatLength(meters)} away`;

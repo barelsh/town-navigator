@@ -3,7 +3,6 @@
 
 import { NAVIGATION_SHORTCUT } from '../config.ts';
 import type { Favorite, MapPoint } from '../settings/settingsStore.ts';
-import { awayText } from '../nav/navigation.ts';
 import { formatLength } from '../nav/routeProgress.ts';
 import { formatPlace } from './location.ts';
 import { isTyping } from './settingsDialog.ts';
@@ -74,8 +73,14 @@ export function createNavigationDialog(options: NavigationDialogOptions): Naviga
       name.textContent = favorite.name;
       const pos = document.createElement('div');
       pos.className = 'nav-pos';
-      pos.textContent = `${formatPlace(favorite)} · ${awayText(Math.hypot(favorite.x - car.x, favorite.y - car.y))}`;
+      pos.textContent = formatPlace(favorite);
       main.append(name, pos);
+      const away = document.createElement('div');
+      away.className = 'nav-away';
+      const [amount, unit] = formatLength(Math.hypot(favorite.x - car.x, favorite.y - car.y)).split(' '); // "2.2 km", in a straight line
+      const big = document.createElement('b');
+      big.textContent = amount;
+      away.append(big, unit);
       const go = document.createElement('button');
       go.type = 'button';
       go.className = 'go';
@@ -87,7 +92,7 @@ export function createNavigationDialog(options: NavigationDialogOptions): Naviga
         afterClose = () => options.navigate(favorite);
         dialog.close();
       });
-      row.append(main, go);
+      row.append(away, main, go);
       listEl.append(row);
     }
   }

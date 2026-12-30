@@ -11,6 +11,7 @@ import { APPEARANCE_SHORTCUT, DEFAULT_TOWN, GROUND_SHORTCUT, HEIGHTS_SHORTCUT, M
 import { createBuildingTooltip } from './hud/buildingTooltip.ts';
 import { createCompass } from './hud/compass.ts';
 import { createFavoritesDialog } from './hud/favoritesDialog.ts';
+import { createKeysDialog } from './hud/keysDialog.ts';
 import { createJunctionDebug } from './hud/junctionDebug.ts';
 import { createTurnIntent } from './hud/turnIntent.ts';
 import { createGlowMaterial } from './hud/glowRibbon.ts';
@@ -38,6 +39,9 @@ import { createTileManager, createWholeTown, type TownTiles } from './town/tileM
 import { createTownKit } from './town/townChunk.ts';
 
 const MAX_FRAME_TIME = 0.05; // seconds
+
+// The font ships in subsets fetched on first use; load the three weights up front, so a panel never opens in the fallback.
+for (const weight of [400, 500, 600]) void document.fonts.load(`${weight} 16px 'IBM Plex Sans Hebrew'`);
 
 async function main(): Promise<void> {
   const status = document.getElementById('status')!;
@@ -134,7 +138,8 @@ async function main(): Promise<void> {
       debugLog.event('tiles', counts);
     });
     const speedDisplay = createSpeedDisplay();
-    const glow = createGlowMaterial(); // one material for the violet arrow and the cyan route
+    speedDisplay.setLimit(speedLimitOf(settings));
+    const glow = createGlowMaterial(); // one material for the magenta turn arrow and the blue route
     const turnIntent = createTurnIntent(scene, glow, roadHeight);
     const navOverlay = createNavOverlay(scene, glow, roadHeight);
 
@@ -167,6 +172,12 @@ async function main(): Promise<void> {
       if (snapped) car.setPose(snapped.x, snapped.z, snapped.heading);
     }
     setRoadLock(roadLockOf(settings), { quiet: true });
+    /** The R key and the Stick to roads button. */
+    function toggleRoadLock(): void {
+      const on = setRoadLock(!roadLock.active, { announce: true });
+      saveSettings({ ...loadSettings(), roadLock: on }); // if storage fails the mode still toggles
+    }
+    speedDisplay.onRoadLockClick(toggleRoadLock);
     const compass = createCompass();
     const locationReadout = createLocationReadout();
     const streetReadout = createStreetReadout((x, z) => currentStreet(tiles.segmentsNear(), x, z));
@@ -242,6 +253,7 @@ async function main(): Promise<void> {
           applyHeights(newHeights);
         }
         car.setSpeedLimit(newLimitKmh);
+        speedDisplay.setLimit(newLimitKmh);
         // Only a new starting point moves the car; a new limit alone must not interrupt driving.
         if (startPoint.x !== previous.x || startPoint.y !== previous.y) {
           const world = toWorld(startPoint);
@@ -333,6 +345,7 @@ async function main(): Promise<void> {
       },
       onOpenChange: onDialogOpenChange,
     });
+    const keysDialog = createKeysDialog({ onOpenChange: onDialogOpenChange });
 
     addEventListener('keydown', e => {
       const plainKey = !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping(e.target);
@@ -349,12 +362,11 @@ async function main(): Promise<void> {
       if (e.code === ROAD_LOCK_SHORTCUT && plainKey) {
         if (settingsDialog.isOpen) {
           settingsDialog.toggleRoadLock(); // applies on Save, like the other fields
-        } else if (!favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) {
-          const on = setRoadLock(!roadLock.active, { announce: true });
-          saveSettings({ ...loadSettings(), roadLock: on }); // if storage fails the mode still toggles
+        } else if (!favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen && !keysDialog.isOpen) {
+          toggleRoadLock();
         }
       }
-      if (e.code === APPEARANCE_SHORTCUT && plainKey && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) {
+      if (e.code === APPEARANCE_SHORTCUT && plainKey && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen && !keysDialog.isOpen) {
         // Flips the saved building view; the dialog's Buildings choice stays the way to pick one explicitly.
         appearance = appearance === 'plain' ? 'realistic' : 'plain';
         debugLog?.event('appearance', { appearance });
@@ -364,7 +376,7 @@ async function main(): Promise<void> {
       if (e.code === HEIGHTS_SHORTCUT && plainKey) {
         if (settingsDialog.isOpen) {
           settingsDialog.toggleHeights(); // applies on Save, like the other fields
-        } else if (!favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) {
+        } else if (!favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen && !keysDialog.isOpen) {
           if (!heightsSupported) {
             toast(!streaming ? 'Heights need tiles' : 'No height data for this town');
           } else {
@@ -374,7 +386,7 @@ async function main(): Promise<void> {
           }
         }
       }
-      if (e.code === GROUND_SHORTCUT && plainKey && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) {
+      if (e.code === GROUND_SHORTCUT && plainKey && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen && !keysDialog.isOpen) {
         // Flips the saved ground between Detailed and Plain; the dialog's Ground choice stays the way to pick one explicitly.
         ground = ground === 'plain' ? 'detailed' : 'plain';
         debugLog?.event('ground', { ground });
@@ -382,7 +394,7 @@ async function main(): Promise<void> {
         saveSettings({ ...loadSettings(), ground });
         toast(ground === 'plain' ? 'Ground: Plain' : 'Ground: Detailed');
       }
-      if (e.code === 'Escape' && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen) tooltip.close();
+      if (e.code === 'Escape' && !settingsDialog.isOpen && !favorites.isOpen && !tileMap.isOpen && !navigationDialog.isOpen && !keysDialog.isOpen) tooltip.close();
     });
 
     /** Development: the L key writes the flight recorder to logs/. */
