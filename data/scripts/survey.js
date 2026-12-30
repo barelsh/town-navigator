@@ -5,6 +5,10 @@
 // plane fitted to the points around, held within the range of their residuals; beyond FAR it is a
 // smoothed regional offset, and in between the two blend. The correction this gives is then averaged
 // with its neighbours where they are alike, which evens out small wobbles and leaves real steps.
+//
+// The smoothing also rounds off cliffs, so findCliffs picks them out of the survey's points, and the posts of the
+// grid cells they cross keep the full jump: each takes the residual of its nearest point, unsmoothed. Posts beside
+// a road stay smoothed, so a cliff's jump doesn't turn into a bump in the asphalt.
 
 const fs = require('fs');
 const path = require('path');
@@ -40,6 +44,12 @@ const CAP_RAMP = 10;             // a point this far inside the fit radius count
 const SMOOTH_SIGMA = 10;         // correction smoothing Gaussian, meters
 const SMOOTH_STEP = 4;           // corrections differing by this much (meters) hardly mix
 const SPACING = 10;              // between the smoothing samples: the tiles' post spacing
+const CLIFF_DROP = 5;            // a steep pair's two points differ by at least this (meters)
+const CLIFF_SLOPE = Math.tan(35 * Math.PI / 180);
+const CLIFF_REACH = 14.5;        // and are at most this far apart: the 10 m grid's diagonal
+const CLIFF_GROUP = 15;          // pairs whose midpoints are this close belong to one group
+const CLIFF_PAIRS = 3;           // a group of fewer is left out
+const CLIFF_ROAD_MARGIN = 6;     // posts this close to a road's edge stay smoothed
 
 const smoothstep = (t) => {
   const c = Math.min(1, Math.max(0, t));
@@ -227,9 +237,21 @@ function loadSurvey(rows, { config, origin, bbox, dem }) {
     return d <= NEAR ? 'survey' : d < FAR ? 'blend' : 'fabdem';
   }
 
+  /** The residual of the point nearest to (x, y), or the regional offset when there is none within FAR. */
+  function nearestResidual(x, y) {
+    const reach = nearestDistance(x, y);
+    if (reach > FAR) return regionalAt(x, y);
+    let best = Infinity, residual = 0;
+    around(x, y, reach, (k) => {
+      const d2 = (xs[k] - x) ** 2 + (ys[k] - y) ** 2;
+      if (d2 < best) { best = d2; residual = residuals[k]; }
+    });
+    return residual;
+  }
+
   return {
     source: config.source,
-    nearestDistance, regionalAt, localResidual, zoneAt,
+    nearestDistance, nearestResidual, regionalAt, localResidual, zoneAt,
     points: { xs, ys, zs, residuals },
     stats: { rows: rows.length, good, olderDropped: good - current.length, points: xs.length, median },
   };
@@ -243,8 +265,122 @@ for (let i = -2 * SMOOTH_SIGMA; i <= 2 * SMOOTH_SIGMA; i += SPACING) {
   }
 }
 
-/** FABDEM corrected by the survey: the same interface as openDem. */
-function openMergedDem(dem, survey, origin) {
+/**
+ * The survey's cliffs, each a list of segments [x1, y1, x2, y2] between two points that differ by CLIFF_DROP or more
+ * at 35° or steeper. Segments with close midpoints make one cliff. A group of fewer than CLIFF_PAIRS is left out, as
+ * is one whose segments all share a point: that is one odd point (a wall or a survey error), not a line.
+ */
+function findCliffs(survey) {
+  const { xs, ys, zs } = survey.points;
+  if (!xs.length) return [];
+  const around = spatialHash(xs, ys, boundsOf(xs, ys));
+  const pairs = [];
+  for (let i = 0; i < xs.length; i++) {
+    around(xs[i], ys[i], CLIFF_REACH, (j) => {
+      if (j <= i) return;
+      const d = Math.hypot(xs[j] - xs[i], ys[j] - ys[i]), drop = Math.abs(zs[j] - zs[i]);
+      if (d <= CLIFF_REACH && drop >= CLIFF_DROP && drop >= d * CLIFF_SLOPE) pairs.push([i, j]);
+    });
+  }
+  if (!pairs.length) return [];
+
+  const mx = pairs.map(([i, j]) => (xs[i] + xs[j]) / 2), my = pairs.map(([i, j]) => (ys[i] + ys[j]) / 2);
+  const parent = pairs.map((_, n) => n);
+  const root = (n) => {
+    while (parent[n] !== n) n = parent[n] = parent[parent[n]];
+    return n;
+  };
+  const midsAround = spatialHash(mx, my, boundsOf(mx, my));
+  pairs.forEach((_, a) => {
+    midsAround(mx[a], my[a], CLIFF_GROUP, (b) => {
+      if (b > a && Math.hypot(mx[b] - mx[a], my[b] - my[a]) <= CLIFF_GROUP) parent[root(a)] = root(b);
+    });
+  });
+  const groups = new Map();
+  pairs.forEach((pair, n) => {
+    const key = root(n);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(pair);
+  });
+  return [...groups.values()]
+    .filter((group) => group.length >= CLIFF_PAIRS && !group[0].some((point) => group.every((pair) => pair.includes(point))))
+    .map((group) => group.map(([i, j]) => [xs[i], ys[i], xs[j], ys[j]]));
+}
+
+/** [minX, minY, maxX, maxY] of the points. Math.min(...xs) would overflow the stack on 100,000 of them. */
+function boundsOf(xs, ys) {
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  xs.forEach((x, k) => {
+    box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], ys[k]);
+    box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], ys[k]);
+  });
+  return box;
+}
+
+/**
+ * The CELL x CELL squares, anchored at the origin, that a cliff segment crosses: "i,j" for the square from
+ * (i * CELL, j * CELL). Touching only a corner or running along an edge from below does not count.
+ */
+function cliffCells(cliffs) {
+  const cells = new Set();
+  for (const [x1, y1, x2, y2] of cliffs.flat()) {
+    const ax = x1 / CELL, ay = y1 / CELL, dx = x2 / CELL - ax, dy = y2 / CELL - ay;
+    for (let i = Math.floor(Math.min(ax, ax + dx)); i <= Math.floor(Math.max(ax, ax + dx)); i++) {
+      for (let j = Math.floor(Math.min(ay, ay + dy)); j <= Math.floor(Math.max(ay, ay + dy)); j++) {
+        // The part of the segment, t in [t0, t1], inside the square.
+        let t0 = 0, t1 = 1;
+        for (const [from, step, low] of [[ax, dx, i], [ay, dy, j]]) {
+          if (step === 0) {
+            if (from < low || from >= low + 1) t1 = -1;
+            continue;
+          }
+          const u = (low - from) / step, v = (low + 1 - from) / step;
+          t0 = Math.max(t0, Math.min(u, v));
+          t1 = Math.min(t1, Math.max(u, v));
+        }
+        if (t1 - t0 > 1e-9) cells.add(`${i},${j}`);
+      }
+    }
+  }
+  return cells;
+}
+
+/**
+ * A test for points within CLIFF_ROAD_MARGIN of a road's edge. roads: { coords, halfWidth }, town meters.
+ */
+function roadside(roads) {
+  const buckets = new Map();
+  const BUCKET = 50;
+  for (const { coords, halfWidth } of roads) {
+    const reach = halfWidth + CLIFF_ROAD_MARGIN;
+    for (let k = 1; k < coords.length; k++) {
+      const [ax, ay] = coords[k - 1], [bx, by] = coords[k];
+      for (let i = Math.floor((Math.min(ax, bx) - reach) / BUCKET); i <= Math.floor((Math.max(ax, bx) + reach) / BUCKET); i++) {
+        for (let j = Math.floor((Math.min(ay, by) - reach) / BUCKET); j <= Math.floor((Math.max(ay, by) + reach) / BUCKET); j++) {
+          const key = `${i},${j}`;
+          if (!buckets.has(key)) buckets.set(key, []);
+          buckets.get(key).push([ax, ay, bx - ax, by - ay, reach]);
+        }
+      }
+    }
+  }
+  return (x, y) => (buckets.get(`${Math.floor(x / BUCKET)},${Math.floor(y / BUCKET)}`) ?? []).some(([ax, ay, dx, dy, reach]) => {
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(x - ax - t * dx, y - ay - t * dy) <= reach;
+  });
+}
+
+/**
+ * FABDEM corrected by the survey: the same interface as openDem. In and on the edges of the cells that the cliffs
+ * (from findCliffs) cross, the height is the nearest point's, unsmoothed, so the jump stays. Not beside the roads,
+ * those at ground level: { coords, halfWidth }.
+ */
+function openMergedDem(dem, survey, origin, cliffs = [], roads = []) {
+  const rock = cliffCells(cliffs), byRoad = roadside(roads);
+  /** The indexes of the cells along one axis that hold v: two on a cell edge. */
+  const cellsAt = (v) => (v % CELL === 0 ? [v / CELL - 1, v / CELL] : [Math.floor(v / CELL)]);
+  const onCliff = (x, y) => rock.size > 0 && cellsAt(x).some((i) => cellsAt(y).some((j) => rock.has(`${i},${j}`)));
+
   /** What the survey adds to FABDEM at (x, y), before smoothing. */
   function correctionAt(x, y) {
     const d = survey.nearestDistance(x, y);
@@ -266,6 +402,7 @@ function openMergedDem(dem, survey, origin) {
   function heightAt(lon, lat) {
     // To a millimeter, so a post is the same numbers however it was reached.
     const [x, y] = toTownMeters(origin, lon, lat).map((v) => Math.round(v * 1000) / 1000);
+    if (onCliff(x, y) && !byRoad(x, y)) return dem.heightAt(lon, lat) + survey.nearestResidual(x, y);
     const own = sample(x, y);
     let sum = 0, weight = 0;
     for (const [dx, dy, g] of KERNEL) {
@@ -289,5 +426,5 @@ function openTownSurvey(town, { origin, bbox, dem }, dir = SURVEY_DIR) {
 
 module.exports = {
   SURVEY_DIR, TOWN_SURVEYS, NEAR, FAR, OLDER_KEEP_OUT, SIGMA, PRIOR,
-  parseCsv, loadSurvey, openMergedDem, openTownSurvey,
+  parseCsv, loadSurvey, findCliffs, cliffCells, openMergedDem, openTownSurvey,
 };

@@ -6,6 +6,7 @@ import { addBuildings, type Appearance } from './buildings.ts';
 import type { Obstacle } from './collision.ts';
 import type { HeightField } from '../scene/heightField.ts';
 import { buildTerrain, createTerrainMaterial } from '../scene/terrain.ts';
+import { buildRock, createRockMaterial, decodeRock, rockAt } from '../scene/rock.ts';
 import { toWorldJunctions, type WorldJunction } from './roadGraph.ts';
 import { addBridgeConcrete, createBridgeKit, type BridgeKit } from './bridgeParts.ts';
 import { bridgeMeshes, drawFences, planFences, type Fence } from './fences.ts';
@@ -36,6 +37,7 @@ export interface TownKit {
   tunnels: TunnelKit;   // concrete, arch and light strip materials
   bridges: BridgeKit;   // concrete, railing and guardrail materials
   terrain: THREE.Material; // dry earth for the terrain meshes
+  rock: THREE.Material;    // the limestone of the cliff faces
 }
 
 /** Where a tile sits, so its chunk can register its heights and build its terrain. */
@@ -79,6 +81,7 @@ export function createTownKit(renderer: THREE.WebGLRenderer, ground: HeightField
     tunnels: createTunnelKit(),
     bridges: createBridgeKit(),
     terrain: createTerrainMaterial(renderer.capabilities.getMaxAnisotropy()),
+    rock: createRockMaterial(),
   };
 }
 
@@ -111,9 +114,15 @@ export function buildChunk(
   if (bridges.length) group.add(...bridges);
   const groundDetail = new THREE.Group(); // the surfaces, water, trees and playsets
   group.add(groundDetail);
+  // Rock faces over the cliff cells (TN-58), cut away under the roads.
+  const cliffs = raised && heights?.rock ? decodeRock(heights.rock) : undefined;
+  const rock = cliffs && spot ? buildRock(kit.ground, spot.tx, spot.ty, spot.size, cliffs, roads.segments, kit.rock) : undefined;
+  if (rock) group.add(rock);
   const surfaces = addSurfaces(groundDetail, features, kit.surfaces, kit.ground);
   const water = addWater(groundDetail, features, kit.water, kit.ground);
-  const trees = addTrees(groundDetail, plantTrees(features, roads.segments, buildings.obstacles), kit.trees, kit.ground);
+  const onRock = cliffs && spot ? rockAt(cliffs, spot.tx, spot.ty, spot.size) : undefined;
+  const planted = plantTrees(features, roads.segments, buildings.obstacles, undefined, onRock);
+  const trees = addTrees(groundDetail, planted, kit.trees, kit.ground);
   const playsets = addPlaysets(groundDetail, placePlaysets(features), kit.playsets, kit.ground);
   groundDetail.visible = ground === 'detailed';
   let disposed = false;
@@ -137,6 +146,7 @@ export function buildChunk(
       group.removeFromParent();
       if (heights && spot) kit.ground.remove(spot.tx, spot.ty);
       terrain?.geometry.dispose();
+      rock?.geometry.dispose();
       tunnels.dispose();
       for (const mesh of bridges) mesh.geometry.dispose();
       buildings.dispose();

@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { itmToWgs84 } = require('./itm.js');
 const { DEM_MARGIN, openTownDem, toLonLat, toTownMeters } = require('./dem.js');
-const { SURVEY_DIR, NEAR, FAR, parseCsv, loadSurvey, openMergedDem, openTownSurvey } = require('./survey.js');
+const { SURVEY_DIR, NEAR, FAR, parseCsv, loadSurvey, findCliffs, cliffCells, openMergedDem, openTownSurvey } = require('./survey.js');
 
 const near = (a, b, eps, what = '') => assert.ok(Math.abs(a - b) <= eps, `${what} ${a} != ${b} (±${eps})`);
 
@@ -203,4 +203,48 @@ test('rosh_haayin: along 50 lines through the blend zone, 1 m steps over 0.5 m a
       previous = h;
     }
   }
+});
+
+test('a line of steep pairs is a cliff, a single high point and a short piece are not', () => {
+  const dem = demOf(() => 40);
+  const step = load(grid((x) => (x < 0 ? 40 : 52), [-50, -30, 40, 30]), dem);
+  const cliffs = findCliffs(step);
+  assert.equal(cliffs.length, 1);
+  assert.ok(cliffs[0].length >= 7);
+  for (const [x1, , x2] of cliffs[0]) assert.ok(Math.min(x1, x2) < -5 && Math.max(x1, x2) > -5);
+  const spike = load(grid((x, y) => (x === 0 && y === 0 ? 52 : 40), [-50, -50, 50, 50]), dem);
+  assert.deepEqual(findCliffs(spike), []);
+  const short = load(grid((x, y) => (x >= 0 && y === 0 ? 52 : 40), [-10, -10, 0, 10], (x, y) => x === -10 && y !== 0), dem);
+  assert.deepEqual(findCliffs(short), []);
+});
+
+test('cliffCells lists every cell a segment crosses', () => {
+  assert.deepEqual([...cliffCells([[[5, 5, 25, 5]]])].sort(), ['0,0', '1,0', '2,0']);
+  assert.deepEqual([...cliffCells([[[-5, 3, 3, 12]]])].sort(), ['-1,0', '0,0', '0,1']);
+  assert.deepEqual([...cliffCells([[[5, 5, 15, 15]]])].sort(), ['0,0', '1,1']); // through the corner
+  assert.equal(cliffCells([]).size, 0);
+});
+
+test('the jump is kept across a marked cell', () => {
+  const dem = demOf(() => 40);
+  const survey = load(grid((x) => (x < 0 ? 40 : 52), [-100, -100, 100, 100]), dem);
+  const smooth = openMergedDem(dem, survey, origin);
+  const kept = openMergedDem(dem, survey, origin, findCliffs(survey));
+  // The posts either side of the step, which the plane fit would round off.
+  assert.ok(mergedAt(smooth, 0, 0) - mergedAt(smooth, -10, 0) < 11.9);
+  near(mergedAt(kept, -10, 0), 40, 0.01);
+  near(mergedAt(kept, 0, 0), 52, 0.01);
+  // Away from the cliff nothing changes.
+  near(mergedAt(kept, 50, 0), mergedAt(smooth, 50, 0), 1e-9);
+});
+
+test('a post beside a road stays smoothed on a cliff', () => {
+  const dem = demOf(() => 40);
+  const survey = load(grid((x) => (x < 0 ? 40 : 52), [-100, -100, 100, 100]), dem);
+  const cliffs = findCliffs(survey);
+  const smooth = openMergedDem(dem, survey, origin);
+  // A 6 m wide road along x = 5: the posts at 0 and 10 are within 6 m of its edge, the one at -10 is not.
+  const kept = openMergedDem(dem, survey, origin, cliffs, [{ coords: [[5, -100], [5, 100]], halfWidth: 3 }]);
+  near(mergedAt(kept, 0, 0), mergedAt(smooth, 0, 0), 1e-9);
+  near(mergedAt(kept, -10, 0), 40, 0.01);
 });

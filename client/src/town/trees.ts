@@ -113,10 +113,12 @@ function mappedTrees(features: TownFeature[]): TreeInstance[] {
 /**
  * Plants a chunk's trees, deterministically: candidates sit on a jittered grid anchored at the world
  * origin, and each cell's random numbers come from the feature's id and the cell, so the same tree grows
- * in the same spot whatever tile, piece or mode builds it. Pure: no scene needed.
+ * in the same spot whatever tile, piece or mode builds it. No tree stands where `onRock` says there is a
+ * rock face. Pure: no scene needed.
  */
 export function plantTrees(
   features: TownFeature[], segments: StreetSegment[], obstacles: Obstacle[], maxTrees = MAX_TREES_PER_TILE,
+  onRock: (x: number, z: number) => boolean = () => false,
 ): TreeInstance[] {
   const roads = new Bucket<StreetSegment>();
   for (const s of segments) {
@@ -164,12 +166,12 @@ export function plantTrees(
           const [lo, hi] = TREE_SIZES[model];
           const tree: TreeInstance = { x, z, model, scale: lo + r() * (hi - lo), yaw: r() * Math.PI * 2, shade: 0.85 + r() * 0.3, keep: r() };
           if (x >= minX && x <= maxX && z >= minZ && z <= maxZ && pointInRing(x, z, outer)
-            && !holes.some(hole => pointInRing(x, z, hole)) && !blocked(x, z)) trees.push(tree);
+            && !holes.some(hole => pointInRing(x, z, hole)) && !blocked(x, z) && !onRock(x, z)) trees.push(tree);
         }
       }
     }
   }
-  trees.push(...mappedTrees(features));
+  trees.push(...mappedTrees(features).filter(t => !onRock(t.x, t.z)));
   // The cap is per tile-sized cell. A tile chunk is one cell, so it holds at most maxTrees; the whole town is many.
   const cells = new Map<string, TreeInstance[]>();
   for (const t of trees) {

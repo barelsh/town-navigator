@@ -6,6 +6,25 @@
 const DRIVABLE_HIGHWAYS = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'trunk_link', 'primary_link',
   'secondary_link', 'tertiary_link', 'residential', 'unclassified', 'road', 'living_street', 'service']);
 
+// Keep in sync with the widths in ROAD_STYLES (client/src/town/roadStyles.ts).
+const ROAD_WIDTHS = {
+  motorway: 12, trunk: 11, primary: 10, secondary: 9, tertiary: 8, trunk_link: 5.5, primary_link: 5.5, secondary_link: 5.5,
+  tertiary_link: 5.5, residential: 6.5, unclassified: 6, road: 6, living_street: 5, service: 4, track: 3, cycleway: 2.5,
+  pedestrian: 4, footway: 2, steps: 2, path: 1.5,
+};
+const LANE_WIDTH = 3.5;
+
+/** Half the width a road is drawn with, meters. NaN for a type that isn't drawn. */
+function halfWidthOf({ highway, lanes }) {
+  const count = parseInt(lanes ?? '', 10);
+  return (count > 0 ? count * LANE_WIDTH : ROAD_WIDTHS[highway]) / 2;
+}
+
+/** Whether a road of this type is drawn. */
+function isDrawnRoad({ highway }) {
+  return Object.hasOwn(ROAD_WIDTHS, highway);
+}
+
 /**
  * Which way traffic may run along a road's coordinates: 1 forward only (oneway=yes|1|true,
  * or junction=roundabout), -1 backward only (oneway=-1), 0 both ways.
@@ -33,4 +52,4 @@ function nodeDegrees(roads, keyOf) {
   return degrees;
 }
 
-module.exports = { DRIVABLE_HIGHWAYS, onewayOf, nodeDegrees };
+module.exports = { DRIVABLE_HIGHWAYS, onewayOf, nodeDegrees, halfWidthOf, isDrawnRoad };

@@ -116,6 +116,9 @@ export interface TileHeights {
   /** Base64 of Int16 little-endian centimeters above `base`, rows from south to north, each row west to east.
    *  Decode a post as (base * 100 + cm) / 100, so shared posts come out identical in both tiles. */
   cm: string;
+  /** Base64 of a bitmask over the tile's CELLS × CELLS cells (rows south to north, each west to east,
+   *  bit i of byte i >> 3 is cell i). A set bit is a cliff cell drawn as rock. Absent when none. */
+  rock?: string;
 }
 
 /**

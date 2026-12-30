@@ -21,7 +21,8 @@
 // dem.js). The index gets the town's range and each tile's min and max.
 //
 // When npm run survey has also fetched the town's survey into data/survey/, the
-// heights are the two merged (survey.js).
+// heights are the two merged (survey.js). The grid cells a survey cliff crosses are listed in `heights.rock`, a
+// bitmask the client draws rock faces from.
 //
 // With the DEM present, every bridge and tunnel piece also gets `@grade` (grade.js): the chain's ground heights at its two
 // ends, so the client can run the deck straight between them instead of draping it over the valley.
@@ -31,13 +32,13 @@
 
 const fs = require('fs');
 const path = require('path');
-const { DRIVABLE_HIGHWAYS, onewayOf, nodeDegrees } = require('./roadRules.js');
+const { DRIVABLE_HIGHWAYS, onewayOf, nodeDegrees, halfWidthOf, isDrawnRoad } = require('./roadRules.js');
 const { clipPolygon, boundsOf } = require('./clip.js');
 const { isTreePoint } = require('./surfaceRules.js');
 const { DEM_MARGIN, SOURCE: DEM_SOURCE, STEP: DEM_STEP, openTownDem, bakeHeights, encodeHeights, innerRange, toLonLat } = require('./dem.js');
 const { GRADE_TAG, gradeKind, buildGradeChains, gradeString } = require('./grade.js');
 const { LIFT_TAG, buildEarthworks, earthworkBox, liftString } = require('./earthworks.js');
-const { openTownSurvey, openMergedDem } = require('./survey.js');
+const { openTownSurvey, openMergedDem, findCliffs, cliffCells } = require('./survey.js');
 
 const DATA_DIR = path.join(__dirname, '..');
 const TILES_DIR = path.join(DATA_DIR, 'tiles');
@@ -327,6 +328,64 @@ function drawnGround(source, dem) {
   };
 }
 
+const roadSegments = (features) => features
+  .filter((f) => f.geometry?.type === 'LineString' && isDrawnRoad(f.properties ?? {}))
+  .flatMap((f) => f.geometry.coordinates.slice(1).map((b, k) => [f.geometry.coordinates[k], b, halfWidthOf(f.properties)]));
+
+const onRoad = ([x, y], segments) => segments.some(([[ax, ay], [bx, by], halfWidth]) => {
+  const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy) < halfWidth;
+});
+
+// The cliff cells without those that a neighbouring tile's road reaches into: the client cuts the rock away only
+// under the tile's own roads. A road along a tile's border is in one tile and overhangs the other.
+function clearOfNeighbours(rock, tiles, tile, size) {
+  const own = roadSegments(tile.features);
+  const others = [];
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (dx || dy) others.push(...roadSegments(tiles.get(`${tile.tx + dx},${tile.ty + dy}`)?.features ?? []));
+    }
+  }
+  const side = Math.round(size / DEM_STEP), i0 = tile.tx * side, j0 = tile.ty * side;
+  const clear = new Set();
+  for (let i = i0; i < i0 + side; i++) {
+    for (let j = j0; j < j0 + side; j++) {
+      // Only a cell on the border can be reached from outside.
+      if (!rock.has(`${i},${j}`)) continue;
+      const border = i === i0 || j === j0 || i === i0 + side - 1 || j === j0 + side - 1;
+      const reached = () => {
+        for (let u = 0; u <= DEM_STEP; u += 0.25) {
+          for (let v = 0; v <= DEM_STEP; v += 0.25) {
+            const point = [i * DEM_STEP + u, j * DEM_STEP + v];
+            if (onRoad(point, others) && !onRoad(point, own)) return true;
+          }
+        }
+        return false;
+      };
+      if (!border || !reached()) clear.add(`${i},${j}`);
+    }
+  }
+  return clear;
+}
+
+// A tile's cliff cells as base64 of a bitmask, rows south to north, each west to east: bit i of byte i >> 3 is
+// cell i. Undefined when it has none.
+function rockMask(rock, [minX, minY], size) {
+  const side = Math.round(size / DEM_STEP), i0 = Math.round(minX / DEM_STEP), j0 = Math.round(minY / DEM_STEP);
+  const bytes = Buffer.alloc(Math.ceil(side * side / 8));
+  let count = 0;
+  for (let j = 0; j < side; j++) {
+    for (let i = 0; i < side; i++) {
+      if (!rock.has(`${i0 + i},${j0 + j}`)) continue;
+      const bit = j * side + i;
+      bytes[bit >> 3] |= 1 << (bit & 7);
+      count++;
+    }
+  }
+  return count ? { mask: bytes.toString('base64'), count } : undefined;
+}
+
 // How many of the posts inside the town's bbox are the survey's, blended, or corrected FABDEM. The tiles
 // reach further, to the edges of their grid cells, where there is no town and no survey.
 function surveySummary(survey, [minX, minY, maxX, maxY]) {
@@ -352,7 +411,12 @@ function main() {
   const { dem: fabdem, missing } = openTownDem(source.origin, source.bbox, DEM_MARGIN);
   // The town's survey, when npm run survey has fetched one, corrects the DEM.
   const survey = fabdem ? openTownSurvey(town, { origin: source.origin, bbox: source.bbox, dem: fabdem }) : null;
-  const dem = survey ? openMergedDem(fabdem, survey, source.origin) : fabdem;
+  const cliffs = survey ? findCliffs(survey) : [];
+  // Drivable roads on the ground: bridges and tunnels run on their own grade.
+  const roads = source.features
+    .filter((f) => f.geometry?.type === 'LineString' && DRIVABLE_HIGHWAYS.has(f.properties?.highway) && !gradeKind(f.properties))
+    .map((f) => ({ coords: f.geometry.coordinates, halfWidth: halfWidthOf(f.properties) }));
+  const dem = survey ? openMergedDem(fabdem, survey, source.origin, cliffs, roads) : fabdem;
   const demSource = survey ? `${survey.source} + ${DEM_SOURCE}` : DEM_SOURCE;
   const groundAt = dem ? drawnGround(source, dem) : null;
   const graded = dem ? gradeChains(source, groundAt) : null;
@@ -365,6 +429,7 @@ function main() {
     (tiles.get(id).junctions ??= []).push(junction);
   }
 
+  const rock = { cells: 0, tiles: 0 };
   // Ground heights from the DEM fetched by npm run dem: every grid cell gets a tile, so the ground has no holes.
   if (dem) {
     const present = [...tiles.values()];
@@ -373,10 +438,17 @@ function main() {
     for (let tx = minTx; tx <= maxTx; tx++) {
       for (let ty = minTy; ty <= maxTy; ty++) if (!tiles.has(`${tx},${ty}`)) tiles.set(`${tx},${ty}`, { tx, ty, features: [] });
     }
+    const rockCells = cliffCells(cliffs);
     for (const tile of tiles.values()) {
       const { posts, values } = bakeHeights(dem, source.origin, [tile.tx * size, tile.ty * size], size);
       tile.heights = encodeHeights(posts, values);
       tile.range = innerRange(posts, values);
+      const marked = rockMask(clearOfNeighbours(rockCells, tiles, tile, size), [tile.tx * size, tile.ty * size], size);
+      if (marked) {
+        tile.heights.rock = marked.mask;
+        rock.cells += marked.count;
+        rock.tiles++;
+      }
     }
     for (const work of works.earthworks) {
       const [minX, minY, maxX, maxY] = earthworkBox(work);
@@ -473,6 +545,7 @@ function main() {
     console.log(`Heights: ${demSource}, ${DEM_STEP} m posts, ${heightsSummary.min.toFixed(1)} to ${heightsSummary.max.toFixed(1)} m`);
     if (survey) console.log(surveySummary(survey, source.bbox));
     else console.log(`Survey: none for ${town}`);
+    if (survey) console.log(`Rock: ${rock.cells} cells in ${rock.tiles} tiles, from ${cliffs.length} cliffs`);
     const { chains, bridges, tunnels, fallbacks } = graded.stats;
     console.log(`Graded: ${chains} chains (${bridges} bridges, ${tunnels} tunnels), ${fallbacks} branching fallbacks`);
     const short = works.crossings.filter((c) => c.cut > 0), of = (kind) => short.filter((c) => c.under.kind === kind).length;
