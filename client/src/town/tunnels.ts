@@ -165,6 +165,8 @@ export function coverOf(b: Bore): Cover {
   return {
     bbox: b.bbox,
     portals,
+    // The cuttings that lead into a path's tunnel (TN-61) use the fine mesh: on the same cells, no crack opens between them.
+    fine: !b.drivable,
     at(x, z, side) {
       if (outside(x, z, side)) return -Infinity;
       const p = project(b, x, z);

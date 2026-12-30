@@ -6,6 +6,9 @@
 // side road leaves an embankment or a cutting on a ramp too, and no two ways meet at different heights. A path only follows
 // the road it joins, at up to 35%: its own cutting never drags a road down. Where a lift and a cut overlap they add up.
 //
+// A path's tunnel under a road is lowered the same way (TN-61), with the paths that lead into it, instead of raising the road
+// over its roof: see findUnderpasses.
+//
 // The result, per way: `@lift` for bridges (the deck is a mesh of its own) and earthworks for everything else.
 
 const LIFT_TAG = '@lift';
@@ -15,6 +18,18 @@ const SHOULDER = 1, SLOPE_RUN = 1.5;
 const STEP = 2.5;        // meters between an earthwork's points at most
 const KEEP = 15;         // meters of approach behind every bridge end that no cutting may undermine
 const MIN_SHORT = 0.05, MIN_DZ = 0.005;
+
+// Underpasses (TN-61): a path's tunnel that is too shallow for the ways over it goes down, with the paths that lead into it.
+// COVER is ARCH.path.crown + SLAB and MAX_DIP the dip of tunnelDeck, both in client/src/town/tunnels.ts.
+const COVER = 3.8, MAX_DIP = 0.10;
+const UNDERPASS_RAMP = 0.12; // the paths' slope out of an underpass, steeper only where a road they join is closer
+const LANDING = 1.5;         // meters in front of a portal that stay level
+const PATH_WALL = 0.9;       // from a path's edge to the outside of its bore: WALKWAY.path + WALL
+const SKIRT_MAX = 9;         // as in tunnels.ts
+const MESH = 2.5;            // COVER_STEP in tunnels.ts: the cover's mesh spreads the slab's edge this much further out
+const MAX_BUMP = 0.03;       // meters a way on top may still rise
+const MAX_DROP = 12;
+const PORTAL_REACH = 14.65;  // Portal.reach of a path's bore: outer + COVER_REACH
 
 // Widths and layers as in ROAD_STYLES (client/src/town/roadStyles.ts) and WATERWAY_WIDTHS (water.ts); earthworks.test.js
 // keeps them in sync. Types not listed (e.g. proposed roads) are not drawn.
@@ -164,8 +179,121 @@ function densify(way, extra = []) {
   return out;
 }
 
+/**
+ * Moves a path tunnel's portal inward where another path runs across it, so that path keeps its whole width in front of the
+ * wall: by its half width plus 25 cm, but no closer than 40 cm to the first road over the tunnel. The stretch in between becomes
+ * an open path of its own, "<id>@open<0|1>". Changes the features in place; call it before buildGradeChains.
+ */
+function insetPortals(features) {
+  const ways = readWays(features), out = [];
+  for (const f of features) {
+    const tags = f.properties ?? {};
+    if (f.geometry?.type !== 'LineString' || !f.osm?.nodes || !isSet(tags.tunnel) || tags['@passage'] || styleOf(tags)?.kind !== 'path') continue;
+    for (const end of [0, 1]) {
+      const coords = f.geometry.coordinates, nodes = f.osm.nodes, i = end ? coords.length - 1 : 0, j = end ? i - 1 : 1;
+      const [x, y] = coords[i], l = Math.hypot(coords[j][0] - x, coords[j][1] - y), ux = (coords[j][0] - x) / l, uy = (coords[j][1] - y) / l;
+      let need = 0;
+      for (const w of ways) {
+        if (w.kind !== 'path') continue;
+        w.keys.forEach((k, n) => {
+          if (k !== nodes[i]) return;
+          for (const m of [n - 1, n + 1]) {
+            if (!w.coords[m]) continue;
+            const dx = w.coords[m][0] - x, dy = w.coords[m][1] - y;
+            if (Math.abs(dx * ux + dy * uy) < Math.hypot(dx, dy) / 2) need = Math.max(need, w.half + 0.25); // more than 60° off the tunnel
+          }
+        });
+      }
+      if (!need) continue;
+      const roads = ways.filter((w) => w.kind === 'road').map((w) => ({ half: w.half, points: w.coords.map((c) => ({ x: c[0], y: c[1], dz: 0 })) }));
+      let room = 0;
+      while (room < need && room < l / 2 && !roads.some((w) => nearestOn(w.points, x + ux * (room + 0.4), y + uy * (room + 0.4)).r <= w.half)) room += 0.05;
+      const inset = Math.min(need, room);
+      if (inset < 0.2) continue;
+      const portal = [Math.round((x + ux * inset) * 100) / 100, Math.round((y + uy * inset) * 100) / 100], id = `${f.id}@open${end}`;
+      const { tunnel, layer, ...open } = tags;
+      out.push({ type: 'Feature', id, properties: { ...open, '@id': id }, geometry: { type: 'LineString', coordinates: [[x, y], portal] }, osm: { nodes: [nodes[i], id] } });
+      f.geometry = { ...f.geometry, coordinates: coords.with(i, portal) };
+      f.osm = { ...f.osm, nodes: nodes.with(i, id) };
+    }
+  }
+  features.push(...out);
+  return out;
+}
+
+/** The closest point of a line of { x, y, s } to a point: where it is, how far along and how far away. */
+function alongOf(points, x, y) {
+  let best = { r: Infinity, s: 0, x: 0, y: 0 };
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i], dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    const px = a.x + t * dx, py = a.y + t * dy, r = Math.hypot(x - px, y - py);
+    if (r < best.r) best = { r, s: a.s + (b.s - a.s) * t, x: px, y: py, ux: dx / (Math.hypot(dx, dy) || 1), uy: dy / (Math.hypot(dx, dy) || 1) };
+  }
+  return best;
+}
+
+/** The deck of a path's tunnel at chain distance s, as tunnelDeck in client/src/town/tunnels.ts. */
+function tunnelDeckAt(g, drop, s, ground) {
+  const h0 = g.h0 - drop, h1 = g.h1 - drop, straight = h0 + (h1 - h0) * Math.min(Math.max(s / g.L, 0), 1);
+  const fromPortals = Math.max(h0 - MAX_DIP * s, h1 - MAX_DIP * (g.L - s));
+  return Math.max(Math.min(straight, ground - COVER), Math.min(straight, fromPortals));
+}
+
+/**
+ * The paths' tunnels under drawn roads and paths whose slab would stand out of the ground there, and how far each has to
+ * go down: { id, grade, drop, over, portals: [{ node, x, y, dx, dy }] }, (dx, dy) pointing out of the tunnel.
+ */
+function findUnderpasses(features, ways, grades, groundAt) {
+  const tunnels = features.filter((f) => f.geometry?.type === 'LineString' && grades.has(f.id) && isSet(f.properties?.tunnel)
+    && !f.properties['@passage'] && styleOf(f.properties)?.kind === 'path');
+  const out = [];
+  for (const f of tunnels) {
+    const g = grades.get(f.id);
+    if (g.s0 !== (g.dir > 0 ? 0 : g.L)) continue; // a chain of several ways: none in the data
+    const coords = f.geometry.coordinates, keys = coords.map((c, i) => f.osm?.nodes?.[i] ?? `${c[0]},${c[1]}`), at = [0];
+    for (let i = 1; i < coords.length; i++) at.push(at[i - 1] + Math.hypot(coords[i][0] - coords[i - 1][0], coords[i][1] - coords[i - 1][1]));
+    const t = { coords, at, keys, half: styleOf(f.properties).width / 2 };
+    const box = boxOf(coords.map(([x, y]) => ({ x, y })), 0), layer = Number(f.properties.layer) || -1;
+    const over = ways.filter((w) => w.kind !== 'water' && w.layer > layer && !w.bridge && boxesTouch(w.box, box) && !w.keys.some((k) => keys.includes(k)) && intersections(t, w).length);
+    if (!over.length) continue;
+    // Every meter of every way on top, across its whole width: how high the earth over the tunnel would stand there.
+    const axis = densify(t), points = [], outer = t.half + PATH_WALL;
+    for (const w of over) {
+      for (let i = 1; i < w.coords.length; i++) {
+        const [x0, y0] = w.coords[i - 1], l = w.at[i] - w.at[i - 1], ux = (w.coords[i][0] - x0) / l, uy = (w.coords[i][1] - y0) / l;
+        for (let d = 0; d < l; d += 1) for (let k = -4; k <= 4; k++) {
+          const u = (w.half * k) / 4, x = x0 + ux * d - uy * u, y = y0 + uy * d + ux * u, near = alongOf(axis, x, y);
+          if (near.r > outer + SKIRT_MAX) continue;
+          const over = (o) => groundAt(near.x + near.ux * o * g.dir, near.y + near.uy * o * g.dir);
+          points.push({ s: g.dir > 0 ? near.s : g.L - near.s, before: over(-MESH / 2), after: over(MESH / 2), ground: groundAt(x, y), skirt: Math.max(0, near.r - outer - MESH) / SLOPE_RUN });
+        }
+      }
+    }
+    const clears = (d) => points.every((p) => {
+      // The client joins deck heights 2.5 m apart with straight lines, which run a little above a bend.
+      const deck = (tunnelDeckAt(g, d, p.s - MESH / 2, p.before) + tunnelDeckAt(g, d, p.s + MESH / 2, p.after)) / 2;
+      return deck + COVER - p.skirt <= p.ground + MAX_BUMP;
+    });
+    let drop = 0;
+    if (!clears(0)) {
+      let lo = 0, hi = MAX_DROP;
+      while (hi - lo > 0.005) { const mid = (lo + hi) / 2; if (clears(mid)) hi = mid; else lo = mid; }
+      drop = hi;
+    }
+    if (drop <= MIN_SHORT) continue;
+    drop = Math.ceil(drop * 100) / 100;
+    const portals = [[0, 1], [coords.length - 1, coords.length - 2]].map(([i, j]) => {
+      const dx = coords[i][0] - coords[j][0], dy = coords[i][1] - coords[j][1], l = Math.hypot(dx, dy);
+      return { node: keys[i], x: coords[i][0], y: coords[i][1], dx: dx / l, dy: dy / l };
+    });
+    out.push({ id: f.id, grade: g, half: t.half, drop, over, portals });
+  }
+  return out;
+}
+
 /** How far each affected way moves, up or down: Map(way -> dense points with `dz`). */
-function moveWays(ways, crossings) {
+function moveWays(ways, crossings, underpasses = []) {
   const nets = Object.fromEntries(['road', 'path', 'water'].map((kind) => [kind, network(ways.filter((w) => w.kind === kind))]));
   const moves = new Map(); // way -> [{ sign, height, plateau, nodes, s? }]
   const kinks = new Map(); // way -> distances where its profile bends
@@ -185,11 +313,27 @@ function moveWays(ways, crossings) {
     add(c.bridge, c.sA, 1, c.lift, c.under.half + SHOULDER + c.cut * SLOPE_RUN);
     add(c.under, c.sB, -1, c.cut, c.bridge.half + 2);
   }
+  // The paths that lead out of an underpass climb evenly, and are up where the first road joins them.
+  const roadNodes = new Set(nets.road.members.keys());
+  for (const u of underpasses) {
+    for (const portal of u.portals) {
+      const steepest = u.drop / PATH_RAMP + LANDING, longest = u.drop / UNDERPASS_RAMP + LANDING;
+      const nodes = nets.path.reach([[portal.node, 0]], longest);
+      const road = Math.min(Infinity, ...[...nodes].filter(([k]) => roadNodes.has(k)).map(([, d]) => d));
+      const run = Math.max(steepest, Math.min(longest, road)) - LANDING;
+      const touched = new Set();
+      for (const k of nodes.keys()) for (const w of nets.path.members.get(k) ?? []) touched.add(w);
+      for (const w of touched) {
+        if (!moves.has(w)) moves.set(w, []);
+        moves.get(w).push({ sign: -1, height: u.drop, plateau: LANDING, nodes, ramp: u.drop / run });
+      }
+    }
+  }
   const ownMove = (way, p) => {
     let up = 0, down = 0;
     for (const m of moves.get(way) ?? []) {
       const d = Math.min(distanceAt(way, p.s, m.nodes, p.i), m.s === undefined ? Infinity : Math.abs(p.s - m.s));
-      const v = Math.min(m.height, m.height - (d - m.plateau) * RAMP);
+      const v = Math.min(m.height, m.height - (d - m.plateau) * (m.ramp ?? RAMP));
       if (m.sign > 0) up = Math.max(up, v); else down = Math.max(down, v);
     }
     return up - down;
@@ -272,7 +416,16 @@ const reachOf = (core, dz) => core + (Math.max(0, ...dz.map(Math.abs)) + 1.5) * 
 function buildEarthworks(features, grades, groundAt) {
   const ways = readWays(features);
   const crossings = findCrossings(ways, grades, groundAt);
-  const moved = moveWays(ways, crossings.filter((c) => c.short > MIN_SHORT));
+  const underpasses = findUnderpasses(features, ways, grades, groundAt);
+  for (const u of underpasses) for (const { node, x, y, dx, dy } of u.portals) {
+    if (ways.some((w) => w.keys.includes(node))) continue;
+    // Nothing leads into it: a ramp of its own.
+    const length = u.drop / UNDERPASS_RAMP + LANDING, end = [x + dx * length, y + dy * length];
+    ways.push({ id: `${u.id}@${x < end[0] ? 'w' : 'e'}`, kind: 'path', half: u.half, bridge: false, coords: [[x, y], end], at: [0, length], length, layer: 0,
+      keys: [node, `ramp ${node}`], box: [Math.min(x, end[0]), Math.min(y, end[1]), Math.max(x, end[0]), Math.max(y, end[1])] });
+  }
+  const moved = moveWays(ways, crossings.filter((c) => c.short > MIN_SHORT), underpasses);
+  for (const { grade, drop } of underpasses) { grade.h0 -= drop; grade.h1 -= drop; }
   const lifts = new Map();
   for (const [w, points] of moved) {
     if (w.bridge && points.some((p) => Math.abs(p.dz) > MIN_DZ)) lifts.set(w.id, thin(points, ['dz']).map((p) => [cm(p.s), cm(p.dz)]));
@@ -356,8 +509,10 @@ function buildEarthworks(features, grades, groundAt) {
       const kept = thin(points.map((p) => ({ ...p, h: groundAt(p.x, p.y) })), ['x', 'y', 'h', 'dz']);
       const reach = reachOf(core, kept.map((p) => p.dz));
       // It stops at the bridges it leads to: right at one with all its width, a few meters on only under the deck.
-      const ends = mode === 'cut' ? [] : [...behind.get(way)?.keys() ?? []].filter((a) => nearestOn(kept, a.x, a.y).r < reach);
-      const widthAt = (a) => a.half + SHOULDER + (way.keys.includes(a.node) ? (Math.max(a.dz, 0) + 1.5) * SLOPE_RUN : 0);
+      const ends = mode === 'cut'
+        ? underpasses.flatMap((u) => u.portals).filter((a) => nearestOn(kept, a.x, a.y).r < reach)
+        : [...behind.get(way)?.keys() ?? []].filter((a) => nearestOn(kept, a.x, a.y).r < reach);
+      const widthAt = (a) => mode === 'cut' ? PORTAL_REACH : a.half + SHOULDER + (way.keys.includes(a.node) ? (Math.max(a.dz, 0) + 1.5) * SLOPE_RUN : 0);
       earthworks.push({
         id: `${mode}:${way.id}${n ? `#${n}` : ''}`, mode, core: cm(core), reach: cm(reach),
         path: kept.map((p) => [cm(p.x), cm(p.y)]), h: kept.map((p) => cm(p.h)), dz: kept.map((p) => cm(Math.abs(p.dz))),
@@ -369,7 +524,7 @@ function buildEarthworks(features, grades, groundAt) {
   };
   write('fill', fills);
   write('cut', cuts);
-  return { crossings, lifts, earthworks, moved };
+  return { crossings, underpasses, lifts, earthworks, moved };
 }
 
 /** The earthwork's bounds, with everything it reaches. */
@@ -390,4 +545,4 @@ function liftString(lift, start = 0, length = Infinity) {
   return ds.map((d) => `${cm(d - start)} ${cm(at(d))}`).join(' ');
 }
 
-module.exports = { LIFT_TAG, NEED, ROADS, WATERWAYS, styleOf, buildEarthworks, earthworkBox, liftString };
+module.exports = { insetPortals, LIFT_TAG, NEED, ROADS, WATERWAYS, styleOf, findUnderpasses, buildEarthworks, earthworkBox, liftString };

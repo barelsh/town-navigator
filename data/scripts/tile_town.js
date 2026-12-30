@@ -31,7 +31,8 @@
 // then treated as a road on the ground.
 //
 // Bridges without enough room over what they cross are lifted and what runs under them is lowered (earthworks.js): bridge
-// pieces get `@lift`, and every tile an embankment or a cutting touches lists it in `earthworks`.
+// pieces get `@lift`, and every tile an embankment or a cutting touches lists it in `earthworks`. A path's tunnel under a road
+// is lowered until its roof is under the road: its `@grade` ends lie in cuttings.
 
 const fs = require('fs');
 const path = require('path');
@@ -40,7 +41,7 @@ const { clipPolygon, boundsOf } = require('./clip.js');
 const { isTreePoint } = require('./surfaceRules.js');
 const { DEM_MARGIN, SOURCE: DEM_SOURCE, STEP: DEM_STEP, openTownDem, bakeHeights, encodeHeights, innerRange, toLonLat } = require('./dem.js');
 const { GRADE_TAG, gradeKind, buildGradeChains, gradeString } = require('./grade.js');
-const { LIFT_TAG, buildEarthworks, earthworkBox, liftString } = require('./earthworks.js');
+const { LIFT_TAG, insetPortals, buildEarthworks, earthworkBox, liftString } = require('./earthworks.js');
 const { openTownSurvey, openMergedDem, findCliffs, cliffCells } = require('./survey.js');
 const { stampPassages } = require('./passages.js');
 
@@ -424,6 +425,7 @@ function main() {
   const dem = survey ? openMergedDem(fabdem, survey, source.origin, cliffs, roads) : fabdem;
   const demSource = survey ? `${survey.source} + ${DEM_SOURCE}` : DEM_SOURCE;
   const groundAt = dem ? drawnGround(source, dem) : null;
+  if (dem) for (const f of insetPortals(source.features)) console.log(`Portal moved in: ${f.id}`);
   const graded = dem ? gradeChains(source, groundAt) : null;
   const works = dem ? buildEarthworks(source.features, graded.grades, groundAt) : null;
   const { tiles, stats } = assign(source, size, graded?.grades, works?.lifts);
@@ -553,6 +555,8 @@ function main() {
     if (survey) console.log(`Rock: ${rock.cells} cells in ${rock.tiles} tiles, from ${cliffs.length} cliffs`);
     const { chains, bridges, tunnels, fallbacks } = graded.stats;
     console.log(`Graded: ${chains} chains (${bridges} bridges, ${tunnels} tunnels), ${fallbacks} branching fallbacks`);
+    const deepest = Math.max(0, ...works.underpasses.map((u) => u.drop));
+    console.log(`Underpasses: ${works.underpasses.length} lowered, up to ${deepest.toFixed(2)} m (${works.underpasses.map((u) => `${u.id} ${u.drop.toFixed(2)}`).join(', ')})`);
     const short = works.crossings.filter((c) => c.cut > 0), of = (kind) => short.filter((c) => c.under.kind === kind).length;
     const count = (mode) => works.earthworks.filter((e) => e.mode === mode).length;
     console.log(`Earthworks: ${short.length} crossings (${of('road')} road, ${of('path')} path, ${of('water')} stream), ${count('fill')} fills, ${count('cut')} cuts`);

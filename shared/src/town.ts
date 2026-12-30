@@ -147,7 +147,8 @@ export interface Earthwork {
   reach: number;
   /** Fills only: whether the hold against cuttings fades out toward the first and the last point, or goes on in the next way's. */
   fade?: [start: boolean, end: boolean];
-  /** The bridge ends a fill stops at, in a vertical face: [x, y, dx, dy, half width of the face], (dx, dy) away from the bridge. */
+  /** Where it stops in a vertical face: [x, y, dx, dy, half width of the face]. A fill stops at the bridge ends it leads to, (dx, dy)
+   *  away from the bridge; a cut stops at the portals of path tunnels (TN-61), (dx, dy) out of the tunnel. */
   ends?: [number, number, number, number, number][];
 }
 

@@ -8,6 +8,7 @@ const END_DEPTH = 5;     // meters around a bridge's end where the side asked fo
 const HOLD_INSET = 0.75;  // the part of the core that holds against a cut ends 25 cm from the road's edge
 const FADE = 10;         // meters over which a hold lets go where it ends inside a road
 const JOINT = 1;         // meters a fill's core reaches past its last point, so the next one's meets it on the outside of a bend
+const BANK_INSET = 2;     // meters from the end of a portal line where the bank begins: a mesh cell across the end is then the same from both sides
 
 type XZ = { x: number; z: number };
 
@@ -27,6 +28,15 @@ export function earthworkCover(e: Earthwork, datum: number, groundAt: (x: number
     if (Math.abs(along) > END_DEPTH) return along < 0 && along > -2 * p.reach;
     return side ? (side.x - p.x) * p.dx + (side.z - p.z) * p.dz < 0 : along < -0.05;
   });
+
+  /** On the tunnel's side of a portal a cutting's level rises 1 m per 1.5 m from the ends of the portal line inward, so the earth closes around the headwall. */
+  const banked = (x: number, z: number, side?: XZ) => portals.reduce((most, p) => {
+    const along = (x - p.x) * p.dx + (z - p.z) * p.dz, across = Math.abs((x - p.x) * p.dz - (z - p.z) * p.dx);
+    if (across > p.reach) return most;
+    const inside = Math.abs(along) > END_DEPTH ? along < 0 && along > -2 * p.reach
+      : side ? (side.x - p.x) * p.dx + (side.z - p.z) * p.dz < 0 : along < -0.05;
+    return inside ? Math.max(most, (p.reach - BANK_INSET - across) / SLOPE_RUN) : most;
+  }, 0);
 
   /** How close behind a bridge's end a point is: 1 at it, 0 from LEVEL_BEHIND on. */
   const behind = (x: number, z: number) => portals.reduce((most, p) => {
@@ -58,7 +68,7 @@ export function earthworkCover(e: Earthwork, datum: number, groundAt: (x: number
   }
   const at = (x: number, z: number, side?: XZ) => {
     const w = wanted(x, z, side);
-    return !w ? (fill ? -Infinity : Infinity) : fill ? w.level - w.off : w.level + w.off;
+    return !w ? (fill ? -Infinity : Infinity) : fill ? w.level - w.off : w.level + w.off + banked(x, z, side);
   };
   /** Ground that rises beside an embankment or an approach is taken down to its level. */
   const lid = (x: number, z: number, side?: XZ) => {
