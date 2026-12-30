@@ -9,10 +9,10 @@
 
 const GRADE_TAG = '@grade';
 
-/** 'bridge', 'tunnel' or null for a way's tags. Any value but "no" counts. */
+/** 'bridge', 'tunnel' or null for a way's tags. Any value but "no" counts. A passage through a building (TN-60) is neither. */
 function gradeKind(tags) {
   const p = tags ?? {};
-  if (!p.highway) return null;
+  if (!p.highway || p['@passage']) return null;
   if (p.bridge && p.bridge !== 'no') return 'bridge';
   if (p.tunnel && p.tunnel !== 'no') return 'tunnel';
   return null;

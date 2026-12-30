@@ -25,6 +25,12 @@ export type RoadFeature = Feature<LineString, TownProperties> & {
  * deck rises over the straight grade (negative: sinks) at distances along the piece's own coordinates, straight between them.
  */
 
+/**
+ * `@passage` (TN-60), stamped by the tiler on a tunnel way that is really an opening through a building, and on that
+ * building. On the way it is the building's id. On the building it is "<half> <clear> x0 y0 x1 y1 …": half the opening's
+ * width, its clear height (meters), and the way's points, [x east, y north].
+ */
+
 /** What an area is, stamped as `@surface` by the normalizer (TN-41). */
 export type SurfaceKind = 'grass' | 'pitch' | 'meadow' | 'scrub' | 'forest' | 'orchard' | 'farmland' | 'cemetery'
   | 'playground' | 'track' | 'parking' | 'paved' | 'construction' | 'quarry' | 'water' | 'pool';

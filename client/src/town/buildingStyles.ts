@@ -1,4 +1,5 @@
 import type { TownProperties } from '@town-navigator/shared';
+import { passageHeight, passageOf } from './passages.ts';
 
 export const LEVEL_HEIGHT = 3; // meters per building level
 
@@ -53,7 +54,14 @@ export function defaultLevels({ building }: TownProperties): number {
   return building === 'school' ? DEFAULT_SCHOOL_LEVELS : 1;
 }
 
+/** A building with a passage through it (TN-60) is never lower than the opening and what is over it. */
 export function buildingHeight(properties: TownProperties): number {
+  const passage = passageOf(properties);
+  return Math.max(taggedHeight(properties), passage ? passageHeight(passage) : 0);
+}
+
+/** The height from the tags, or the assumed number of levels. */
+export function taggedHeight(properties: TownProperties): number {
   const height = parseFloat(properties.height ?? '');
   if (height > 0) return height;
   const levels = parseFloat(properties['building:levels'] ?? '');

@@ -47,14 +47,15 @@ function readWays(features) {
   const ways = [];
   for (const f of features) {
     const tags = f.properties ?? {};
-    if (f.geometry?.type !== 'LineString' || f.id === undefined || isSet(tags.tunnel)) continue; // tunnels are TN-54's
+    const passage = Boolean(tags['@passage']); // through a building (TN-60): an ordinary way on the ground
+    if (f.geometry?.type !== 'LineString' || f.id === undefined || (isSet(tags.tunnel) && !passage)) continue; // tunnels are TN-54's
     const style = styleOf(tags);
     if (!style) continue;
     const coords = f.geometry.coordinates;
     const bridge = Boolean(tags.highway) && isSet(tags.bridge);
     const at = [0];
     for (let i = 1; i < coords.length; i++) at.push(at[i - 1] + Math.hypot(coords[i][0] - coords[i - 1][0], coords[i][1] - coords[i - 1][1]));
-    const layer = Number(tags.layer);
+    const layer = passage ? 0 : Number(tags.layer);
     ways.push({
       id: String(f.id), kind: style.kind, half: style.width / 2, bridge, coords, at, length: at[at.length - 1],
       layer: Number.isFinite(layer) && layer !== 0 ? layer : bridge ? 1 : 0,

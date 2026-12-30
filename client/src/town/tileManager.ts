@@ -4,6 +4,7 @@ import { fetchTile, HttpError } from '../api/townApi.ts';
 import { LOAD_RADIUS, MAX_IN_FLIGHT, UNLOAD_RADIUS } from '../config.ts';
 import type { Appearance } from './buildings.ts';
 import type { Obstacle } from './collision.ts';
+import { passageCeiling, type Passage } from './passages.ts';
 import { createRoadGraph, type RoadGraph, type WorldJunction } from './roadGraph.ts';
 import { deckUnder, underDeck } from './bridgeParts.ts';
 import type { Fence } from './fences.ts';
@@ -108,7 +109,7 @@ export function createWholeTown(
 // ---------------------------------------------------------------------------------------------
 // Tile streaming.
 
-interface Nearby { obstacles: Obstacle[]; segments: StreetSegment[]; junctions: WorldJunction[]; bores: Bore[]; decks: BridgeDeck[]; fences: Fence[] }
+interface Nearby { obstacles: Obstacle[]; segments: StreetSegment[]; junctions: WorldJunction[]; bores: Bore[]; passages: Passage[]; decks: BridgeDeck[]; fences: Fence[] }
 
 interface Entry extends TileKey {
   key: string;
@@ -376,6 +377,7 @@ export function createTileManager(
       segments,
       junctions: chunks.flatMap(c => c.junctions),
       bores: chunks.flatMap(c => c.bores),
+      passages: chunks.flatMap(c => c.passages),
       decks: chunks.flatMap(c => c.decks),
       fences: chunks.flatMap(c => c.fences),
     };
@@ -383,7 +385,7 @@ export function createTileManager(
 
   function nearbyOf(point?: XZ): Nearby {
     if (point) return join(tileAt(point));
-    if (!car) return { obstacles: [], segments: [], junctions: [], bores: [], decks: [], fences: [] };
+    if (!car) return { obstacles: [], segments: [], junctions: [], bores: [], passages: [], decks: [], fences: [] };
     return (nearby ??= join(car));
   }
 
@@ -412,9 +414,10 @@ export function createTileManager(
   }
 
   function ceilingAt(x: number, z: number, y: number): number | undefined {
-    const { bores, decks } = nearbyOf();
-    const arch = ceilingOf(bores, x, z, y), deck = underDeck(decks, x, z, y);
-    return arch === undefined || deck === undefined ? arch ?? deck : Math.min(arch, deck);
+    const { bores, decks, passages } = nearbyOf();
+    const over = [ceilingOf(bores, x, z, y), underDeck(decks, x, z, y), passageCeiling(passages, x, z, y)]
+      .filter(height => height !== undefined);
+    return over.length ? Math.min(...over) : undefined;
   }
 
   function highestGroundNear(): number {

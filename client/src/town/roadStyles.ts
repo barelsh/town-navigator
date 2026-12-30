@@ -98,8 +98,10 @@ export interface Grade {
   dir: 1 | -1;
 }
 
-/** 'bridge' or 'tunnel' for a way's tags, or null. Any value but "no" counts, a bridge first. */
+/** 'bridge' or 'tunnel' for a way's tags, or null. Any value but "no" counts, a bridge first. A passage through a
+ * building (`@passage`, TN-60) is neither. */
 export function gradeKindOf(tags: TownProperties): 'bridge' | 'tunnel' | null {
+  if (tags['@passage']) return null;
   if (tags.bridge && tags.bridge !== 'no') return 'bridge';
   if (tags.tunnel && tags.tunnel !== 'no') return 'tunnel';
   return null;

@@ -4,6 +4,7 @@ import { createApartmentFacadeKit, type ApartmentFacadeKit } from './apartmentFa
 import { createBuildingMaterialKit, type BuildingMaterialKit } from './buildingMaterials.ts';
 import { addBuildings, type Appearance } from './buildings.ts';
 import type { Obstacle } from './collision.ts';
+import { addPassages, type Passage } from './passages.ts';
 import type { HeightField } from '../scene/heightField.ts';
 import { buildTerrain, createTerrainMaterial } from '../scene/terrain.ts';
 import { buildRock, createRockMaterial, decodeRock, rockAt } from '../scene/rock.ts';
@@ -55,6 +56,7 @@ export interface TownChunk {
   pickTargets: Map<THREE.Object3D, BuildingFeature>;
   occluders: THREE.Mesh[]; // building meshes and tunnel interiors, for camera collision
   bores: Bore[]; // the tile's tunnels, with Heights on
+  passages: Passage[]; // the openings through its buildings (TN-60)
   decks: BridgeDeck[]; // its bridges, and the fences on them and on raised roads, with Heights on
   fences: Fence[];
   tallestBuilding: number;
@@ -101,6 +103,7 @@ export function buildChunk(
   const buildings = addBuildings(group, features, kit, appearance, kit.ground);
   const roads = addRoads(group, features, kit, plan);
   const tunnels = addTunnels(group, plan.bores, kit.tunnels, kit.ground);
+  const passages = addPassages(group, buildings.passages, kit.buildings.blockWall, kit.tunnels);
   // Piers, abutments, railings and guardrails (TN-55): three meshes at most. They need the tile's own heights.
   const raised = heights && spot && kit.ground.enabled;
   const fences = raised ? planFences(roads.segments, roads.decks, kit.ground) : [];
@@ -134,6 +137,7 @@ export function buildChunk(
     pickTargets: buildings.pickTargets,
     occluders: [...[...buildings.pickTargets.keys()].filter(object => object instanceof THREE.Mesh), ...tunnels.occluders],
     bores: plan.bores,
+    passages: buildings.passages,
     decks: roads.decks,
     fences,
     tallestBuilding: buildings.tallestBuilding,
@@ -148,6 +152,7 @@ export function buildChunk(
       terrain?.geometry.dispose();
       rock?.geometry.dispose();
       tunnels.dispose();
+      passages.dispose();
       for (const mesh of bridges) mesh.geometry.dispose();
       buildings.dispose();
       roads.dispose();

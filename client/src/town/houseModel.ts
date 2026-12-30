@@ -3,6 +3,7 @@ import type { BuildingFeature } from '@town-navigator/shared';
 import { ringArea } from './buildingInfo.ts';
 import { buildingGroup, buildingHeight, buildingIcon, LEVEL_HEIGHT } from './buildingStyles.ts';
 import { hashId, windOutward } from './facadeKit.ts';
+import { passageOf } from './passages.ts';
 import type { Point2 } from './geometry.ts';
 import { planHipRoof, type HipRoofPlan } from './houseRoof.ts';
 
@@ -29,7 +30,7 @@ const GROUP_ROOF = 0, GROUP_WINDOWS = 1, GROUP_PLASTER = 2;
 export function houseFloors({ properties, geometry }: BuildingFeature): number | null {
   const group = buildingGroup(properties);
   if (group !== 'house' && group !== 'unknown') return null;
-  if (buildingIcon(properties) || geometry.coordinates.length > 1) return null;
+  if (buildingIcon(properties) || geometry.coordinates.length > 1 || passageOf(properties)) return null;
   const levels = parseFloat(properties['building:levels'] ?? '');
   const floors = levels > 0 ? Math.round(levels) : Math.max(1, Math.round(buildingHeight(properties) / LEVEL_HEIGHT));
   if (floors < 1 || floors > MAX_HOUSE_FLOORS) return null;

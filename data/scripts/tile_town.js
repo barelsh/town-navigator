@@ -27,6 +27,9 @@
 // With the DEM present, every bridge and tunnel piece also gets `@grade` (grade.js): the chain's ground heights at its two
 // ends, so the client can run the deck straight between them instead of draping it over the valley.
 //
+// A tunnel that runs under a building is a passage through it (passages.js): both get `@passage`, and the way is
+// then treated as a road on the ground.
+//
 // Bridges without enough room over what they cross are lifted and what runs under them is lowered (earthworks.js): bridge
 // pieces get `@lift`, and every tile an embankment or a cutting touches lists it in `earthworks`.
 
@@ -39,6 +42,7 @@ const { DEM_MARGIN, SOURCE: DEM_SOURCE, STEP: DEM_STEP, openTownDem, bakeHeights
 const { GRADE_TAG, gradeKind, buildGradeChains, gradeString } = require('./grade.js');
 const { LIFT_TAG, buildEarthworks, earthworkBox, liftString } = require('./earthworks.js');
 const { openTownSurvey, openMergedDem, findCliffs, cliffCells } = require('./survey.js');
+const { stampPassages } = require('./passages.js');
 
 const DATA_DIR = path.join(__dirname, '..');
 const TILES_DIR = path.join(DATA_DIR, 'tiles');
@@ -406,6 +410,7 @@ function surveySummary(survey, [minX, minY, maxX, maxY]) {
 function main() {
   const { town, size } = parseArgs(process.argv.slice(2));
   const { source, fileName } = readSource(town);
+  const { passages, skipped } = stampPassages(source.features); // before anything asks what is a tunnel
   const junctions = buildJunctions(source);
   const hasNodeIds = junctions.some((j) => j.id !== null);
   const { dem: fabdem, missing } = openTownDem(source.origin, source.bbox, DEM_MARGIN);
@@ -554,6 +559,8 @@ function main() {
   } else {
     console.log(`No heights: run npm run dem -- ${town} (missing ${missing.map((file) => path.basename(file)).join(', ')})`);
   }
+  if (passages.size) console.log(`Passages: ${passages.size} (${[...passages.keys()].join(', ')})`);
+  if (skipped.length) console.log(`Not passages, kept as tunnels (courtyard, or not once in and once out): ${skipped.join(', ')}`);
   console.log(`Largest tile: ${Math.round(max('bytes').bytes / 1024)} KB (${label(max('bytes'))})`);
   if (stats.multiPart) console.log(`Warning: ${stats.multiPart} multi-part features were placed by their first part.`);
   console.log(`Wrote ${path.relative(process.cwd(), outDir)}/ (${index.length} tiles + ${town}_index.json)`);

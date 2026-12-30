@@ -1,6 +1,6 @@
 import type { Position } from 'geojson';
 import type { BuildingFeature, TownProperties } from '@town-navigator/shared';
-import { buildingGroup, buildingHeight, defaultLevels, buildingIcon, GROUP_COLORS, LEVEL_HEIGHT, type BuildingGroup } from './buildingStyles.ts';
+import { buildingGroup, buildingHeight, defaultLevels, taggedHeight, buildingIcon, GROUP_COLORS, LEVEL_HEIGHT, type BuildingGroup } from './buildingStyles.ts';
 
 export interface BuildingInfo {
   id: string;
@@ -12,7 +12,7 @@ export interface BuildingInfo {
   heightSource: string;
   footprint: number;  // square meters: outer ring minus holes
   corners: number;
-  tags: [key: string, value: string][]; // properties in file order, without @id
+  tags: [key: string, value: string][]; // properties in file order, without @id and @passage
 }
 
 const GROUP_LABELS: Record<BuildingGroup, string> = {
@@ -35,6 +35,7 @@ function buildingTitle(properties: TownProperties): string {
 
 // Applies the same checks as buildingHeight.
 function heightSource(properties: TownProperties): string {
+  if (buildingHeight(properties) > taggedHeight(properties)) return 'assumed, with room for the passage';
   if (parseFloat(properties.height ?? '') > 0) return 'from height tag';
   const levels = parseFloat(properties['building:levels'] ?? '');
   if (levels > 0) return `${levels} ${levels === 1 ? 'level' : 'levels'} × ${LEVEL_HEIGHT} m`;
@@ -66,7 +67,7 @@ export function buildingInfo({ id, properties, geometry }: BuildingFeature): Bui
     footprint: holes.reduce((area, hole) => area - ringArea(hole), ringArea(outer)),
     corners: outer.length - 1,
     tags: Object.entries(properties).filter(
-      (tag): tag is [string, string] => tag[0] !== '@id' && tag[1] !== undefined
+      (tag): tag is [string, string] => tag[0] !== '@id' && tag[0] !== '@passage' && tag[1] !== undefined
     ),
   };
 }

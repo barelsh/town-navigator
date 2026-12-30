@@ -3,7 +3,7 @@ import type { RoadFeature, TownFeature } from '@town-navigator/shared';
 import type { Point2 } from './geometry.ts';
 import type { HeightField, Portal } from '../scene/heightField.ts';
 import { clip, drapeTriangles, type P } from './drape.ts';
-import { BRIDGE_SIDE_COLOR, MIN_DRIVABLE_LAYER, ROAD_LINE_Y, ROAD_RANK_GAP, deckAt, gradeKindOf, gradeOf, liftAt, liftOf, onewayOf, roadStyle, roadSurfaceY, type RoadStyle } from './roadStyles.ts';
+import { BRIDGE_SIDE_COLOR, CONCRETE, MIN_DRIVABLE_LAYER, ROAD_LINE_Y, ROAD_RANK_GAP, deckAt, gradeKindOf, gradeOf, liftAt, liftOf, onewayOf, roadStyle, roadSurfaceY, type RoadStyle } from './roadStyles.ts';
 import { archOf, COVER_STEP, framesOf, SLAB, tunnelDeck, type BorePlan } from './tunnels.ts';
 import { createStreetLabels, type LabelKit, type StreetLabels } from './streetLabels.ts';
 
@@ -11,6 +11,7 @@ const LINE_WIDTH = 0.25;
 const DASH_LENGTH = 2.2;
 const DASH_SPACING = 5;
 const JOINT_SEGMENTS = 12;
+const PASSAGE_FLOOR_SIDE = 0.5; // meters of concrete beside a road that runs through a building, up to its wall
 const DECK_STEP = 10;     // meters between the samples of a graded deck
 export const BRIDGE_SIDE = 0.8;  // meters: the thickness of a bridge deck
 
@@ -388,6 +389,9 @@ export function addRoads(
       const [ax, az] = points[i], [bx, bz] = points[i + 1];
       const length = Math.hypot(bx - ax, bz - az);
       if (length === 0) continue;
+      if (road.properties['@passage']) { // through a building (TN-60): a concrete floor under it, from wall to wall
+        addQuad(bucketOf({ ...style, layer: 0, color: CONCRETE }).positions, ax, az, bx, bz, halfWidth + PASSAGE_FLOOR_SIDE);
+      }
       if (!deck) {
         const quad: number[] = [];
         addQuad(quad, ax, az, bx, bz, halfWidth);
