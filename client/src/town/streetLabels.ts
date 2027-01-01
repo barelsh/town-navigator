@@ -10,6 +10,7 @@ const LABEL_FONT_SIZE = 64;        // pixels
 const LABEL_CANVAS_HEIGHT = 96;    // pixels
 const LABEL_CANVAS_PADDING = 16;   // pixels
 const LABEL_OUTLINE = 10;          // pixels; hides center line dashes behind the text
+const LABEL_FLIP_MARGIN = Math.sin((25 * Math.PI) / 180); // how far past sideways a label must be to flip
 
 const ATLAS_WIDTH = 2048;          // pixels
 const ATLAS_GUTTER = 8;            // pixels; stops neighbors bleeding into each other in mipmaps
@@ -27,9 +28,12 @@ export function createLabelKit(renderer: THREE.WebGLRenderer): LabelKit {
   return { renderer, measure };
 }
 
+/** Lays flat triangles (x, 0, z triples) on the road: cut wherever it bends, each corner at the road's height. */
+export type Lay = (flat: number[]) => number[];
+
 export interface StreetLabels {
-  /** Records labels along one road, spaced out and skipping nearby repeats of the name. */
-  add(name: string, points: Point2[], length: number, roadWidth: number, heightAt?: (x: number, z: number) => number): void;
+  /** Records labels along one road, spaced out and skipping nearby repeats of the name. `lay` puts them on a road that isn't flat. */
+  add(name: string, points: Point2[], length: number, roadWidth: number, lay?: Lay): void;
   setHeight(y: number): void;
   /** Draws the recorded names onto atlases and builds the label meshes. Call once, after every add. */
   finish(): void;
@@ -39,41 +43,60 @@ export interface StreetLabels {
   dispose(): void;
 }
 
-interface Placement {
-  name: string;
+/** Where a label lies: centered on x, z, running along dir. */
+export interface LabelSpot {
   x: number; z: number;
   dirX: number; dirZ: number;
   length: number; height: number;
-  /** Heights of the road under a corner, with Heights on (TN-51). Flat at 0 without it. */
-  heightAt?: (x: number, z: number) => number;
+}
+
+interface Placement extends LabelSpot {
+  name: string;
+  lay?: Lay;
   flipped: boolean;
   page: number;  // which atlas it uses, set by finish
-  slot: number;  // its index among that atlas's labels
+  first: number; // its first vertex in that atlas's mesh
+  positions: number[];
 }
 
 interface Cell { x: number; y: number; w: number; h: number; page: number }
 
 interface Page {
-  positions: Float32Array;
+  uvs: Float32Array;
   mesh: THREE.Mesh;
   texture: THREE.CanvasTexture;
   material: THREE.MeshBasicMaterial;
-  count: number;
 }
 
-// Corner order: [along, across, u, v] as fractions. Across +0.5 is the bottom of the text.
-const CORNERS = [[-0.5, 0.5, 0, 0], [0.5, 0.5, 1, 0], [-0.5, -0.5, 0, 1], [0.5, -0.5, 1, 1]];
+// The label's two triangles as [along, across] fractions, facing up. Across +0.5 is the bottom of the text.
+const TRIANGLES = [[-0.5, 0.5], [0.5, 0.5], [-0.5, -0.5], [-0.5, -0.5], [0.5, 0.5], [0.5, -0.5]];
 
-function writeCorners(positions: Float32Array, slot: number, l: Placement, flipped: boolean): void {
-  const s = flipped ? -1 : 1; // a 180 degree turn mirrors both axes through the center
-  for (let c = 0; c < 4; c++) {
-    const [a, b] = CORNERS[c];
-    const along = s * a * l.length, across = s * b * l.height;
-    const k = (slot * 4 + c) * 3;
-    const x = l.x + l.dirX * along - l.dirZ * across, z = l.z + l.dirZ * along + l.dirX * across;
-    positions[k] = x;
-    positions[k + 1] = l.heightAt ? l.heightAt(x, z) : 0; // the group's y (setHeight) lifts it off the road
-    positions[k + 2] = z;
+/** The label's triangles on the road, x, y, z per vertex. A flat label would sink into a road that bends under it. */
+export function labelTriangles(l: LabelSpot, lay?: Lay): number[] {
+  const flat = TRIANGLES.flatMap(([a, b]) => {
+    const along = a * l.length, across = b * l.height;
+    return [l.x + l.dirX * along - l.dirZ * across, 0, l.z + l.dirZ * along + l.dirX * across];
+  });
+  return lay ? lay(flat) : flat; // the group's y (setHeight) lifts it off the road
+}
+
+/** Where the text is under each vertex, u and v from 0 to 1. Flipped, the text is turned 180 degrees on the same spot. */
+export function labelUvs(l: LabelSpot, positions: ArrayLike<number>, flipped: boolean): number[] {
+  const s = flipped ? -1 : 1;
+  const out: number[] = [];
+  for (let k = 0; k < positions.length; k += 3) {
+    const dx = positions[k] - l.x, dz = positions[k + 2] - l.z;
+    out.push(0.5 + s * (dx * l.dirX + dz * l.dirZ) / l.length, 0.5 - s * (dz * l.dirX - dx * l.dirZ) / l.height);
+  }
+  return out;
+}
+
+/** Points the label's vertices at its name in the atlas, the way it is turned now. */
+function writeUvs(uvs: Float32Array, l: Placement, cell: Cell, atlasHeight: number): void {
+  const at = labelUvs(l, l.positions, l.flipped);
+  for (let k = 0; k < at.length; k += 2) {
+    uvs[l.first * 2 + k] = (cell.x + cell.w * at[k]) / ATLAS_WIDTH;
+    uvs[l.first * 2 + k + 1] = 1 - (cell.y + cell.h * (1 - at[k + 1])) / atlasHeight;
   }
 }
 
@@ -106,6 +129,12 @@ function drawName(context: CanvasRenderingContext2D, name: string, cell: Cell): 
   context.fillText(name, cx, cy);
 }
 
+/** Whether a label along (dirX, dirZ) should be drawn turned around for a car with this heading; near sideways it stays as it `was`. */
+export function labelFlipped(dirX: number, dirZ: number, heading: number, was: boolean): boolean {
+  const toRight = -dirX * Math.cos(heading) + dirZ * Math.sin(heading); // 1: the text runs toward the car's right
+  return Math.abs(toRight) < LABEL_FLIP_MARGIN ? was : toRight < 0;
+}
+
 /** The labels of one chunk. Labels of the same street are kept apart within the chunk. */
 export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): StreetLabels {
   const group = new THREE.Group();
@@ -115,6 +144,8 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
   const placements: Placement[] = [];
   const widths = new Map<string, number>(); // atlas cell width per name
   let pages: Page[] = [];
+  let cells = new Map<string, Cell>();
+  let pageHeights: number[] = [];
 
   const widthOf = (name: string): number => {
     let width = widths.get(name);
@@ -126,7 +157,7 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
   };
 
   return {
-    add(name, points, length, roadWidth, heightAt) {
+    add(name, points, length, roadWidth, lay) {
       const count = Math.max(1, Math.floor(length / LABEL_SPACING));
       const placed = placedLabels.get(name) ?? [];
       placedLabels.set(name, placed);
@@ -153,7 +184,7 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
 
         placements.push({
           name, x, z, dirX: (bx - ax) / chord, dirZ: (bz - az) / chord,
-          length: textLength, height: textHeight, heightAt, flipped: false, page: 0, slot: 0,
+          length: textLength, height: textHeight, lay, flipped: false, page: 0, first: 0, positions: [],
         });
       }
     },
@@ -161,7 +192,7 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
     finish() {
       if (pages.length || !placements.length) return;
       const maxHeight = kit.renderer.capabilities.maxTextureSize;
-      const { cells, pageHeights } = pack(widths, maxHeight);
+      ({ cells, pageHeights } = pack(widths, maxHeight));
 
       const canvases = pageHeights.map(height => {
         const canvas = document.createElement('canvas');
@@ -171,35 +202,20 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
       });
       for (const [name, cell] of cells) drawName(canvases[cell.page].getContext('2d')!, name, cell);
 
-      const counts = pageHeights.map(() => 0);
-      for (const l of placements) {
-        l.page = cells.get(l.name)!.page;
-        l.slot = counts[l.page]++;
-      }
-
       pages = canvases.map((canvas, page) => {
-        const count = counts[page];
-        const positions = new Float32Array(count * 12);
-        const uvs = new Float32Array(count * 8);
-        const indices = new Uint32Array(count * 6);
-        for (const l of placements) {
-          if (l.page !== page) continue;
-          const cell = cells.get(l.name)!;
-          writeCorners(positions, l.slot, l, false);
-          const u0 = cell.x / canvas.width, u1 = (cell.x + cell.w) / canvas.width;
-          const vTop = 1 - cell.y / canvas.height, vBottom = 1 - (cell.y + cell.h) / canvas.height;
-          for (let c = 0; c < 4; c++) {
-            uvs[(l.slot * 4 + c) * 2] = CORNERS[c][2] ? u1 : u0;
-            uvs[(l.slot * 4 + c) * 2 + 1] = CORNERS[c][3] ? vTop : vBottom;
-          }
-          const v = l.slot * 4;
-          indices.set([v, v + 1, v + 2, v + 2, v + 1, v + 3], l.slot * 6); // faces up
+        const positions: number[] = [];
+        const here = placements.filter(l => cells.get(l.name)!.page === page);
+        for (const l of here) {
+          l.page = page;
+          l.first = positions.length / 3;
+          l.positions = labelTriangles(l, l.lay);
+          for (const v of l.positions) positions.push(v);
         }
+        const uvs = new Float32Array(positions.length / 3 * 2);
+        for (const l of here) writeUvs(uvs, l, cells.get(l.name)!, canvas.height);
         const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
         geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-        geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-        geometry.computeBoundingSphere(); // a flip mirrors corners through their center, so it stays valid
 
         const texture = new THREE.CanvasTexture(canvas);
         texture.colorSpace = THREE.SRGBColorSpace;
@@ -207,7 +223,7 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
         const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false });
         const mesh = new THREE.Mesh(geometry, material);
         group.add(mesh);
-        return { positions, mesh, texture, material, count };
+        return { uvs, mesh, texture, material };
       });
     },
 
@@ -227,20 +243,20 @@ export function createStreetLabels(parent: THREE.Object3D, kit: LabelKit): Stree
       placements.length = 0;
     },
 
-    // Both cameras look along the car, so text reads upright when it runs toward the car's right.
+    // Both cameras look along the car, so text reads upright when it runs toward the car's right. The text on the car's
+    // own street runs along the car, right at the turning point, so it flips only when well past it: else it flickers.
     update(heading) {
-      const rightX = -Math.cos(heading), rightZ = Math.sin(heading);
       const changed = new Set<Page>();
       for (const l of placements) {
-        const flipped = l.dirX * rightX + l.dirZ * rightZ < 0;
+        const flipped = labelFlipped(l.dirX, l.dirZ, heading, l.flipped);
         if (flipped === l.flipped) continue;
         l.flipped = flipped;
         const page = pages[l.page];
         if (!page) continue; // not finished yet
-        writeCorners(page.positions, l.slot, l, flipped);
+        writeUvs(page.uvs, l, cells.get(l.name)!, pageHeights[l.page]);
         changed.add(page);
       }
-      for (const page of changed) page.mesh.geometry.attributes.position.needsUpdate = true;
+      for (const page of changed) page.mesh.geometry.attributes.uv.needsUpdate = true;
     },
   };
 }

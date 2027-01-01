@@ -11,6 +11,8 @@
 //
 // The result, per way: `@lift` for bridges (the deck is a mesh of its own) and earthworks for everything else.
 
+const { gradeAt } = require('./grade.js');
+
 const LIFT_TAG = '@lift';
 const NEED = { road: 5.8, path: 3.8, water: 2.3 };
 const RAMP = 0.06, PATH_RAMP = 0.35;
@@ -111,7 +113,7 @@ function findCrossings(ways, grades, groundAt) {
       const shared = new Set(bridge.keys);
       for (const hit of intersections(bridge, under)) {
         if (under.keys.some((k, i) => shared.has(k) && Math.hypot(under.coords[i][0] - hit.x, under.coords[i][1] - hit.y) < 0.5)) continue;
-        const deck = g.h0 + (g.h1 - g.h0) * Math.min(Math.max((g.s0 + g.dir * hit.sA) / g.L, 0), 1);
+        const deck = gradeAt(g, g.s0 + g.dir * hit.sA);
         const separation = Math.max(0, deck - groundAt(hit.x, hit.y));
         const short = NEED[under.kind] - separation;
         const lift = short <= MIN_SHORT ? 0 : under.kind === 'road' ? short / 2 : 0;

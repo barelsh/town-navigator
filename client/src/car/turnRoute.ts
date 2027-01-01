@@ -261,17 +261,19 @@ function evenly(route: Vec2[]): Vec2[] {
   return line;
 }
 
+/** The radius of the bend a → b → c: of the circle through them (Infinity: they are in line). */
+export function bendRadius(a: Vec2, b: Vec2, c: Vec2): number {
+  const cross = Math.abs((b.x - a.x) * (c.z - b.z) - (b.z - a.z) * (c.x - b.x));
+  if (cross < 1e-9) return Infinity;
+  const ab = Math.hypot(b.x - a.x, b.z - a.z), bc = Math.hypot(c.x - b.x, c.z - b.z), ac = Math.hypot(c.x - a.x, c.z - a.z);
+  return (ab * bc * ac) / (2 * cross);
+}
+
 /** The tightest bend of the route, as a radius in meters (Infinity: it has none). */
 export function tightestRadius(route: Vec2[]): number {
   const line = evenly(route);
   let tightest = Infinity;
-  for (let i = BEND_SPAN; i < line.length - BEND_SPAN; i++) {
-    const a = line[i - BEND_SPAN], b = line[i], c = line[i + BEND_SPAN];
-    const cross = Math.abs((b.x - a.x) * (c.z - b.z) - (b.z - a.z) * (c.x - b.x));
-    if (cross < 1e-9) continue;
-    const ab = Math.hypot(b.x - a.x, b.z - a.z), bc = Math.hypot(c.x - b.x, c.z - b.z), ac = Math.hypot(c.x - a.x, c.z - a.z);
-    tightest = Math.min(tightest, (ab * bc * ac) / (2 * cross));
-  }
+  for (let i = BEND_SPAN; i < line.length - BEND_SPAN; i++) tightest = Math.min(tightest, bendRadius(line[i - BEND_SPAN], line[i], line[i + BEND_SPAN]));
   return tightest;
 }
 

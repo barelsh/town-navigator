@@ -5,7 +5,7 @@
 // the right-hand side of a car going (dx, dz) is (-dz, dx).
 
 import { exitLanePoint, laneOffset, routeHeading, routeThrough, type LanePoint, type Vec2 } from '../car/turnRoute.ts';
-import { buildArrowArrays, buildRimArrays, appendArrays, ROUTE, type ArrowArrays } from '../hud/turnArrow.ts';
+import { ARROW_TAIL, buildArrowArrays, buildRimArrays, appendArrays, distancesOf, ROUTE, type ArrowArrays, type PathPoint } from '../hud/turnArrow.ts';
 import type { Height } from '../scene/lift.ts';
 import type { RoadGraph, Zone, ZoneExit } from '../town/roadGraph.ts';
 import { roadStyle } from '../town/roadStyles.ts';
@@ -29,6 +29,8 @@ export interface NavTurn {
   path: Vec2[];
   /** The heading the head points along. */
   heading: number;
+  /** Meters along the route where it enters the zone circle. */
+  enterAlong: number;
   /** Meters along the route where it leaves the zone circle: the arrow goes away once the car is past it. */
   leaveAlong: number;
 }
@@ -72,18 +74,19 @@ const inLane = (p: Vec2, heading: number, lane: number): LanePoint =>
   ({ x: p.x - Math.cos(heading) * lane, z: p.z + Math.sin(heading) * lane, heading });
 
 /** The route's lane point where its polyline crosses into the zone circle, walking back from point `at`. */
-function entryOf(route: WorldRoute, zone: Zone, at: number): { pose: LanePoint; index: number } | null {
+function entryOf(route: WorldRoute, zone: Zone, at: number): { pose: LanePoint; along: number; index: number } | null {
   const pts = route.points;
   for (let i = at; i > 0; i--) {
     const a = pts[i - 1], b = pts[i];
     if (!inside(a, zone) && inside(b, zone)) {
       const heading = Math.atan2(b.x - a.x, b.z - a.z);
-      return { pose: inLane(lerp(a, b, crossingAt(a, b, zone, true)), heading, laneAt(route, i - 1)), index: i };
+      const t = crossingAt(a, b, zone, true);
+      return { pose: inLane(lerp(a, b, t), heading, laneAt(route, i - 1)), along: route.cum[i - 1] + t * (route.cum[i] - route.cum[i - 1]), index: i };
     }
   }
   if (pts.length > 1 && inside(pts[0], zone)) { // the route starts inside the zone: from its first point
     const heading = Math.atan2(pts[1].x - pts[0].x, pts[1].z - pts[0].z);
-    return { pose: inLane(pts[0], heading, laneAt(route, 0)), index: 0 };
+    return { pose: inLane(pts[0], heading, laneAt(route, 0)), along: 0, index: 0 };
   }
   return null;
 }
@@ -142,7 +145,7 @@ export function matchManeuver(graph: RoadGraph, route: WorldRoute, index: number
   node ??= zone.members.reduce((a, b) =>
     Math.hypot(a.x - entry.pose.x, a.z - entry.pose.z) <= Math.hypot(b.x - entry.pose.x, b.z - entry.pose.z) ? a : b);
   const path = routeThrough(graph, zone, { pose: entry.pose, node: { x: node.x, z: node.z }, came: null }, exit);
-  return { index, last: index, zone, entry: entry.pose, exit, path, heading: routeHeading(path), leaveAlong: leave.along };
+  return { index, last: index, zone, entry: entry.pose, exit, path, heading: routeHeading(path), enterAlong: entry.along, leaveAlong: leave.along };
 }
 
 /**
@@ -171,13 +174,13 @@ export function upcomingTurns(graph: RoadGraph, route: WorldRoute, along: number
 
 export interface Circle { x: number; z: number; radius: number }
 
-interface LinePoint extends Vec2 { seg: number } // `seg`: the route segment whose lane the point is in
+interface LinePoint extends Vec2 { seg: number; along: number } // `seg`: the route segment whose lane the point is in
 
 /**
  * The route line from `along` to `length` meters on (or the destination), cut out inside the circles, each piece moved
- * into the right-hand lane of the road it runs along.
+ * into the right-hand lane of the road it runs along. The points carry their meters along the route.
  */
-export function lineSpans(route: WorldRoute, along: number, length = LINE_AHEAD, cuts: Circle[] = []): Vec2[][] {
+export function lineSpans(route: WorldRoute, along: number, length = LINE_AHEAD, cuts: Circle[] = []): Required<PathPoint>[][] {
   const { points, cum } = route;
   const n = points.length;
   if (n < 2) return [];
@@ -187,12 +190,12 @@ export function lineSpans(route: WorldRoute, along: number, length = LINE_AHEAD,
     let i = 0;
     while (i < n - 2 && cum[i + 1] < d) i++;
     const span = cum[i + 1] - cum[i];
-    return { ...lerp(points[i], points[i + 1], span ? (d - cum[i]) / span : 0), seg: i };
+    return { ...lerp(points[i], points[i + 1], span ? (d - cum[i]) / span : 0), seg: i, along: d };
   };
   const center: LinePoint[] = [at(from)];
   for (let k = center[0].seg + 1; k < n && cum[k] < to; k++) {
     const last = center[center.length - 1];
-    if (Math.hypot(points[k].x - last.x, points[k].z - last.z) > 1e-3) center.push({ ...points[k], seg: k });
+    if (Math.hypot(points[k].x - last.x, points[k].z - last.z) > 1e-3) center.push({ ...points[k], seg: k, along: cum[k] });
   }
   const end = at(to);
   if (Math.hypot(end.x - center[center.length - 1].x, end.z - center[center.length - 1].z) > 1e-3) center.push(end);
@@ -204,7 +207,7 @@ export function lineSpans(route: WorldRoute, along: number, length = LINE_AHEAD,
   const cut = (p: Vec2) => cuts.some(c => Math.hypot(p.x - c.x, p.z - c.z) < c.radius);
   for (let k = 0; k < center.length - 1; k++) {
     const a = center[k], b = center[k + 1];
-    const ts = [0, 1];
+    const ts = [0, 1], point = (t: number): LinePoint => ({ ...lerp(a, b, t), seg: a.seg, along: a.along + (b.along - a.along) * t });
     for (const c of cuts) {
       for (const entering of [true, false]) {
         const t = crossingAt(a, b, c, entering);
@@ -215,8 +218,8 @@ export function lineSpans(route: WorldRoute, along: number, length = LINE_AHEAD,
     for (let j = 0; j < ts.length - 1; j++) {
       if (ts[j + 1] - ts[j] < 1e-9) continue;
       if (cut(lerp(a, b, (ts[j] + ts[j + 1]) / 2))) { flush(); continue; }
-      if (!piece.length) piece.push({ ...lerp(a, b, ts[j]), seg: a.seg });
-      piece.push({ ...lerp(a, b, ts[j + 1]), seg: a.seg });
+      if (!piece.length) piece.push(point(ts[j]));
+      piece.push(point(ts[j + 1]));
     }
   }
   flush();
@@ -226,15 +229,15 @@ export function lineSpans(route: WorldRoute, along: number, length = LINE_AHEAD,
     const before = line[Math.max(0, i - 1)], after = line[Math.min(line.length - 1, i + 1)];
     const tx = after.x - before.x, tz = after.z - before.z, l = Math.hypot(tx, tz) || 1;
     const lane = laneAt(route, p.seg);
-    return { x: p.x - (tz / l) * lane, z: p.z + (tx / l) * lane };
+    return { x: p.x - (tz / l) * lane, z: p.z + (tx / l) * lane, along: p.along };
   }));
 }
 
-/** A closed circle of `radius` meters around `c`, for the ring at the destination. */
-export function ringPath(c: Vec2, radius: number, samples = 32): Vec2[] {
+/** A closed circle of `radius` meters around `c`, for the ring at the destination, `from` meters along the route. */
+export function ringPath(c: Vec2, radius: number, from = 0, samples = 32): Required<PathPoint>[] {
   return Array.from({ length: samples + 1 }, (_, i) => {
     const a = (i / samples) * Math.PI * 2;
-    return { x: c.x + Math.sin(a) * radius, z: c.z + Math.cos(a) * radius };
+    return { x: c.x + Math.sin(a) * radius, z: c.z + Math.cos(a) * radius, along: from + a * radius };
   });
 }
 
@@ -243,14 +246,17 @@ export interface OnRoute { zone: Zone; path: Vec2[] }
 
 /**
  * The arrows' arrays: a full blue arrow per turn, except at the zone where the queued turn is the route's, which gets
- * the blue rim along the magenta arrow's own path instead.
+ * the blue rim along the magenta arrow's own path instead. `along` is meters along the route, from the zone's entry to
+ * its exit, so the overlay can hide what the car has passed.
  */
 export function turnArrays(turns: NavTurn[], onRoute: OnRoute | null, y: Height): ArrowArrays {
   const out: ArrowArrays = { positions: [], colors: [], along: [], core: [], indices: [] };
   for (const turn of turns) {
-    appendArrays(out, onRoute && onRoute.zone === turn.zone
-      ? buildRimArrays(onRoute.path, routeHeading(onRoute.path), y)
-      : buildArrowArrays(turn.path, turn.heading, y, ROUTE));
+    const rim = onRoute !== null && onRoute.zone === turn.zone, path = rim ? onRoute.path : turn.path;
+    const arrays = rim ? buildRimArrays(path, routeHeading(path), y) : buildArrowArrays(path, turn.heading, y, ROUTE);
+    const scale = (turn.leaveAlong - turn.enterAlong) / Math.max(1, distancesOf(path)[path.length - 1] - ARROW_TAIL);
+    arrays.along = arrays.along.map(d => turn.enterAlong + d * scale);
+    appendArrays(out, arrays);
   }
   return out;
 }

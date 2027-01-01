@@ -13,10 +13,12 @@ import { densify, heightsAlong, type Height } from '../scene/lift.ts';
 const levelAt = (y: Height, x: number, z: number, near: number): number => (typeof y === 'number' ? y : y(x, z, near));
 
 export type { Vec2 };
+/** A path point that may carry its meters along the route; without them a ribbon counts its own from 0. */
+export type PathPoint = Vec2 & { along?: number };
 
 /** With Heights on, a path is cut to this many meters between points, so the ribbon bends with the ground. */
 export const LIFT_STEP = 4;
-const prepared = (path: Vec2[], y: Height): Vec2[] => (typeof y === 'number' ? path : densify(path, LIFT_STEP));
+const prepared = (path: PathPoint[], y: Height): PathPoint[] => (typeof y === 'number' ? path : densify(path, LIFT_STEP));
 
 export { ARROW_TAIL };
 export const SAMPLES = CURVE_SAMPLES;
@@ -59,7 +61,7 @@ export const arrowPath = (entry: LanePoint, exit: LanePoint): Vec2[] => withTail
 export interface ArrowArrays {
   positions: number[];  // x, y, z per vertex
   colors: number[];     // r, g, b, a per vertex
-  along: number[];      // meters along the path
+  along: number[];      // meters along the path, or along the route
   core: number[];       // 1 on the flowing core
   indices: number[];
 }
@@ -74,14 +76,30 @@ function vertex(out: ArrowArrays, x: number, y: number, z: number, color: readon
   return out.along.length - 1;
 }
 
-const distancesOf = (path: Vec2[]) => {
+export const distancesOf = (path: PathPoint[]): number[] => {
+  if (path.every(p => p.along !== undefined)) return path.map(p => p.along!);
   const d = [0];
   for (let i = 1; i < path.length; i++) d.push(d[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].z - path[i - 1].z));
   return d;
 };
 
+const PASSED_WINDOW = 12; // segments searched ahead of the last one: a roundabout's arrow comes back close to itself
+
+/** How many meters of `path` the car has driven over, searching on from segment `from`: it never goes back. */
+export function passedAlong(path: Vec2[], car: Vec2, from: number): { index: number; along: number } {
+  const distances = distancesOf(path);
+  let best = { index: from, along: distances[from] ?? 0 }, nearest = Infinity;
+  for (let i = from; i < Math.min(path.length - 1, from + PASSED_WINDOW); i++) {
+    const a = path[i], dx = path[i + 1].x - a.x, dz = path[i + 1].z - a.z, l2 = dx * dx + dz * dz;
+    const t = l2 ? Math.min(1, Math.max(0, ((car.x - a.x) * dx + (car.z - a.z) * dz) / l2)) : 0;
+    const d = Math.hypot(car.x - (a.x + dx * t), car.z - (a.z + dz * t));
+    if (d < nearest) { nearest = d; best = { index: i, along: distances[i] + t * Math.sqrt(l2) }; }
+  }
+  return best;
+}
+
 /** Each layer as a strip of quads along `path`, appended to `out`. */
-function addRibbon(out: ArrowArrays, path: Vec2[], layers: readonly Layer[], y: Height): number[] {
+function addRibbon(out: ArrowArrays, path: PathPoint[], layers: readonly Layer[], y: Height): number[] {
   const distances = distancesOf(path);
   const ys = heightsAlong(path, y);
   for (const layer of layers) {
@@ -180,8 +198,8 @@ export function buildRimArrays(rimPath: Vec2[], heading: number, height: Height 
   return out;
 }
 
-/** Ribbons with no head along several separate pieces, as one set of arrays. Each piece counts its own meters. */
-export function buildRibbonArrays(paths: Vec2[][], layers: readonly Layer[], y: Height = 0): ArrowArrays {
+/** Ribbons with no head along several separate pieces, as one set of arrays. Each piece counts its own meters, unless its points carry the route's. */
+export function buildRibbonArrays(paths: PathPoint[][], layers: readonly Layer[], y: Height = 0): ArrowArrays {
   const out = empty();
   for (const path of paths) if (path.length > 1) addRibbon(out, prepared(path, y), layers, y);
   return out;

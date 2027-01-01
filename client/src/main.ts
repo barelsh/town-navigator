@@ -34,7 +34,7 @@ import { buildingInfo } from './town/buildingInfo.ts';
 import { createBuildingPicker } from './town/buildingPicker.ts';
 import { currentStreet, fenceOverlap, hitsVehicle, outsideDepth, vehicleOverlap } from './town/collision.ts';
 import { favoritesOf, fromWorld, loadSettings, saveFavorites, saveSettings, speedLimitOf, appearanceOf, groundOf, heightsOf, monitoringEnabled, roadLockOf, toWorld, townSettings, vehicleOf } from './settings/settingsStore.ts';
-import { findStart } from './town/roads.ts';
+import { findStart, type StartMatch } from './town/roads.ts';
 import { createTileManager, createWholeTown, type TownTiles } from './town/tileManager.ts';
 import { createTownKit } from './town/townChunk.ts';
 
@@ -88,6 +88,7 @@ async function main(): Promise<void> {
     scene.add(carModel.group);
     const target = toWorld(townSettings(settings, DEFAULT_TOWN).startPoint);
     await tiles.ensureLoaded(target); // the 3 x 3 around the start point, before the first frame
+    tiles.update(target); // the bridges there, or the car would start on the ground under one
     // The road graph around the car. Rebuilt when the nearby tiles change, so a rebuild is logged with how long it took.
     let lastGraph: ReturnType<typeof tiles.roadGraphNear> | null = null;
     const graphNear = () => {
@@ -190,6 +191,9 @@ async function main(): Promise<void> {
       else tooltip.close();
     });
 
+    /** The deck's height when the closest road is a bridge or a tunnel right here. */
+    const deckHere = (road: StartMatch) => (road.distance < 4 ? road.y : undefined);
+
     /** Switches the terrain live: rebuilds the loaded tiles, then puts the car and camera on the new ground. */
     function applyHeights(on: boolean): void {
       if (!heightsSupported || on === heights) return;
@@ -200,9 +204,8 @@ async function main(): Promise<void> {
       navOverlay.invalidate();
       earth.position.y = on ? EARTH_BELOW_TERRAIN : 0;
       // Same x/z and heading, on the new ground: on a bridge or tunnel deck if the car is on one.
-      const road = findStart(tiles.segmentsNear(), car.position);
-      const onDeck = road.y !== undefined && road.distance < 4;
-      car.setPose(car.position.x, car.position.z, car.heading, onDeck ? road.y : tiles.surfaceAt(car.position.x, car.position.z));
+      const deck = deckHere(findStart(tiles.segmentsNear(), car.position));
+      car.setPose(car.position.x, car.position.z, car.heading, deck ?? tiles.surfaceAt(car.position.x, car.position.z));
       followCamera.jumpTo(car.position, car.heading);
       debugLog?.event('heights', { on, ms: +(performance.now() - started).toFixed(1) });
     }
@@ -258,6 +261,7 @@ async function main(): Promise<void> {
         if (startPoint.x !== previous.x || startPoint.y !== previous.y) {
           const world = toWorld(startPoint);
           void tiles.ensureLoaded(world).then(() => { // load first, then place
+            tiles.update(world); // the bridges there, before the car lands on one
             car.resetTo(findStart(tiles.segmentsNear(world), world));
             tiles.update(car.position);
             reseedRoadLock();
@@ -298,7 +302,8 @@ async function main(): Promise<void> {
         const road = findStart(tiles.segmentsNear(point), point);
         const blocked = hitsVehicle(tiles.obstaclesNear(point), point.x, point.z, road.heading, carModel.collision)
           || outsideDepth(tiles.index.bbox, point.x, point.z) > 0;
-        car.resetTo(blocked || roadLock.active ? road : { x: point.x, z: point.z, heading: road.heading });
+        tiles.update(point); // the bridges there, before the car lands on one
+        car.resetTo(blocked || roadLock.active ? road : { x: point.x, z: point.z, heading: road.heading, y: deckHere(road) });
         tiles.update(car.position);
         reseedRoadLock();
         followCamera.jumpTo(car.position, car.heading);
@@ -487,13 +492,14 @@ async function main(): Promise<void> {
         const at = planned?.edgePoint;
         if (at) {
           onRoute = navOverlay.turnsAhead(route, navigation.along, graph)
-            .find(t => t.exit.edgePoint && Math.hypot(t.exit.edgePoint.x - at.x, t.exit.edgePoint.z - at.z) < 1);
+            .find(({ exit }) => exit.edgePoint && Math.hypot(exit.edgePoint.x - at.x, exit.edgePoint.z - at.z) < 1
+              && Math.abs(exit.heading - planned.heading) < 1e-3); // a fork's two branches leave side by side
         }
         navOverlay.update(route, navigation.along, graph, onRoute && arrow ? { zone: onRoute.zone, path: arrow.path } : null);
       } else {
         navOverlay.update(null, 0, graphNear(), null);
       }
-      turnIntent.update(choosing ? roadLock.intent : null, arrow, t0 / 1000, { onRoute: onRoute !== undefined });
+      turnIntent.update(choosing ? roadLock.intent : null, arrow, t0 / 1000, { onRoute: onRoute !== undefined, car: car.position });
       navCard.update(dt, navigation.view());
       navigationDialog.setActive(navigation.state !== 'idle');
       if (junctionDebug.visible) {

@@ -45,9 +45,12 @@ export function earthworkCover(e: Earthwork, datum: number, groundAt: (x: number
     return Math.max(most, Math.min(1, 1 - along / LEVEL_BEHIND));
   }, 0);
 
-  /** The level the axis asks for at a point, and how far up or down the slopes have run there. Null where nothing changes. */
-  function wanted(x: number, z: number, side?: XZ): { level: number; off: number } | null {
-    let r2 = Infinity, h = 0, move = 0;
+  // The axis at the last point asked for: how far off it is, and its height and move there. A fill is asked twice in a row, by `lid` and `at`.
+  let lastX = NaN, lastZ = NaN, r2 = Infinity, h = 0, move = 0;
+  function nearestOnAxis(x: number, z: number): void {
+    if (x === lastX && z === lastZ) return;
+    lastX = x; lastZ = z;
+    r2 = Infinity; h = 0; move = 0;
     for (let i = 0; i < last; i++) {
       const dx = xs[i + 1] - xs[i], dz = zs[i + 1] - zs[i], l2 = dx * dx + dz * dz;
       const t = l2 === 0 ? 0 : Math.min(1, Math.max(0, ((x - xs[i]) * dx + (z - zs[i]) * dz) / l2));
@@ -57,6 +60,11 @@ export function earthworkCover(e: Earthwork, datum: number, groundAt: (x: number
       h = e.h[i] + (e.h[i + 1] - e.h[i]) * t;
       move = e.dz[i] + (e.dz[i + 1] - e.dz[i]) * t;
     }
+  }
+
+  /** The level the axis asks for at a point, and how far up or down the slopes have run there. Null where nothing changes. */
+  function wanted(x: number, z: number, side?: XZ): { level: number; off: number } | null {
+    nearestOnAxis(x, z);
     const r = Math.sqrt(r2);
     if (r > e.reach) return null;
     const flat = Math.max(Math.min(1, move / LEVEL_FROM), fill && portals.length ? behind(x, z) : 0);

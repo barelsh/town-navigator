@@ -86,6 +86,19 @@ test('buildArrowArrays uses the given colour for halo, body and head; core stays
   assert.deepEqual(colorAt(buildArrowArrays(path, EAST), n), [...QUEUED, 1]);
 });
 
+test('passedAlong follows the car around a loop without jumping to where the path comes back', async () => {
+  const { passedAlong } = await import('./turnArrow.ts');
+  const loop = Array.from({ length: 41 }, (_, i) => { const a = (i / 40) * 1.95 * Math.PI; return { x: 10 * Math.sin(a), z: 10 * Math.cos(a) }; });
+  assert.deepEqual(passedAlong(loop, { x: -20, z: 10 }, 0), { index: 0, along: 0 }); // not there yet
+  let at = { index: 0, along: 0 };
+  for (const p of loop) {
+    const next = passedAlong(loop, { x: p.x * 1.05, z: p.z * 1.05 }, at.index);       // half a meter off the path
+    assert.ok(next.along >= at.along - 1e-9 && next.along - at.along < 3, `${at.along} → ${next.along}`);
+    at = next;
+  }
+  assert.ok(at.along > 60);
+});
+
 test('buildRibbonArrays: n points → 2n vertices per layer, along counts meters, pieces stay separate', async () => {
   const { buildRibbonArrays, appendArrays, LINE_LAYERS } = await import('./turnArrow.ts');
   const a = [{ x: 0, z: 0 }, { x: 3, z: 4 }, { x: 3, z: 10 }];

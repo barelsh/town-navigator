@@ -1,4 +1,4 @@
-import { COVER_CELL, FINE_CELL, type Cover, type HeightField, type RampFace } from '../scene/heightField.ts';
+import { COVER_CELL, FINE_CELL, type Cover, type HeightField } from '../scene/heightField.ts';
 
 /** The terrain's cell size. Cells are global (multiples of 10 m from the origin), which lines up with the 500 m tile grid. */
 const CELL = 10;
@@ -99,11 +99,15 @@ export function splitAtSeams(piece: P[], covers: Cover[], emit: (piece: P[], cen
       });
     }
   }
-  for (const { ramps } of covers) {
-    for (const face of ramps) parts = parts.flatMap(part => splitAtFace(part, face));
-  }
+  // Most ramps and cores under a cover are nowhere near this small piece: its bounds rule them out without cutting.
+  let minX = Infinity, maxX = -Infinity, minN = Infinity, maxN = -Infinity;
+  for (const [x, n] of piece) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minN = Math.min(minN, n); maxN = Math.max(maxN, n); }
+  const apart = (corners: P[]) => corners.every(p => p[0] <= minX) || corners.every(p => p[0] >= maxX)
+    || corners.every(p => p[1] <= minN) || corners.every(p => p[1] >= maxN);
+  const splitAll = (corners: P[]) => { if (!apart(corners)) parts = parts.flatMap(part => splitAtPiece(part, corners)); };
+  for (const { ramps } of covers) for (const [a, b, c] of ramps) splitAll([[a.x, -a.z], [b.x, -b.z], [c.x, -c.z]]);
   if (covers.some(c => c.cut)) { // the ground steps around a fill's core only where a cut meets it
-    for (const { holds } of covers) for (const hold of holds ?? []) parts = parts.flatMap(part => splitAtPiece(part, hold.map(([x, z]): P => [x, -z])));
+    for (const { holds } of covers) for (const hold of holds ?? []) splitAll(hold.map(([x, z]): P => [x, -z]));
   }
   for (const part of parts) {
     let x = 0, n = 0;
@@ -112,14 +116,12 @@ export function splitAtSeams(piece: P[], covers: Cover[], emit: (piece: P[], cen
   }
 }
 
-/** The part of a convex piece on a ramp's triangle, and the convex parts around it. */
-const splitAtFace = (piece: P[], face: RampFace) => splitAtPiece(piece, face.map((p): P => [p.x, -p.z]));
-
-/** The same for any convex piece. */
+/** The part of a convex piece on another one (a ramp's triangle, a fill's core), and the convex parts around it. */
 function splitAtPiece(piece: P[], corners: P[]): P[][] {
   const xs = corners.map(p => p[0]), ns = corners.map(p => p[1]);
-  if (piece.every(p => p[0] <= Math.min(...xs)) || piece.every(p => p[0] >= Math.max(...xs))
-    || piece.every(p => p[1] <= Math.min(...ns)) || piece.every(p => p[1] >= Math.max(...ns))) return [piece];
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minN = Math.min(...ns), maxN = Math.max(...ns);
+  if (piece.every(p => p[0] <= minX) || piece.every(p => p[0] >= maxX)
+    || piece.every(p => p[1] <= minN) || piece.every(p => p[1] >= maxN)) return [piece];
   if (area(corners) < 0) corners = [...corners].reverse();
   const out: P[][] = [];
   let inside = piece;
@@ -137,7 +139,7 @@ function splitAtPiece(piece: P[], corners: P[]): P[][] {
 export interface Draped {
   /** x, y, z per vertex, three vertices per triangle. */
   position: number[];
-  /** The terrain's normal at each vertex. */
+  /** The terrain's normal at each vertex; empty for paint, which isn't shaded. */
   normal: number[];
 }
 
@@ -146,26 +148,33 @@ export interface Draped {
  * and every corner is lifted to heightAt + lift, with the terrain's normal there. Pieces keep the input winding.
  */
 export function drapeTriangles(flat: ArrayLike<number>, field: HeightField, lift = 0): Draped {
+  const triangles: P[][] = [];
+  for (let k = 0; k + 8 < flat.length; k += 9) triangles.push([[flat[k], -flat[k + 2]], [flat[k + 3], -flat[k + 5]], [flat[k + 6], -flat[k + 8]]]);
+  return drapePolygons(triangles, field, lift);
+}
+
+/** Lays convex polygons on the terrain, like drapeTriangles. `shaded` off leaves out the normals. */
+export function drapePolygons(polygons: P[][], field: HeightField, lift = 0, shaded = true): Draped {
   const position: number[] = [], normal: number[] = [];
   const n = { x: 0, y: 1, z: 0 };
-  for (let k = 0; k + 8 < flat.length; k += 9) {
-    const tri: [P, P, P] = [[flat[k], -flat[k + 2]], [flat[k + 3], -flat[k + 5]], [flat[k + 6], -flat[k + 8]]];
+  for (const polygon of polygons) {
     const lay = (piece: P[], side?: { x: number; z: number }) => {
       // Each corner of the convex piece is lifted once; the piece is fanned from its first point.
       const m = piece.length, ys = new Array<number>(m), ns = new Array<number>(m * 3);
       for (let c = 0; c < m; c++) {
         const x = piece[c][0], z = -piece[c][1];
         ys[c] = field.heightAt(x, z, side) + lift;
+        if (!shaded) continue;
         field.normalAt(x, z, n, side);
         ns[c * 3] = n.x; ns[c * 3 + 1] = n.y; ns[c * 3 + 2] = n.z;
       }
       const put = (c: number) => {
         position.push(piece[c][0], ys[c], -piece[c][1]);
-        normal.push(ns[c * 3], ns[c * 3 + 1], ns[c * 3 + 2]);
+        if (shaded) normal.push(ns[c * 3], ns[c * 3 + 1], ns[c * 3 + 2]);
       };
       for (let c = 1; c + 1 < m; c++) { put(0); put(c); put(c + 1); }
     };
-    cutToCells(tri, piece => {
+    cutToCells(polygon, piece => {
       const xs = piece.map(p => p[0]), ns = piece.map(p => p[1]);
       const covers = field.coversIn(Math.min(...xs), -Math.max(...ns), Math.max(...xs), -Math.min(...ns));
       if (!covers.length) lay(piece);

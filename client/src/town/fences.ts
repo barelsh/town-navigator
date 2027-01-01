@@ -18,6 +18,7 @@ const AHEAD = 0.3;       // meters into another road before it counts: one that 
 const MERGING = 2;       // the same for a road the edge itself runs into: as far as a fence stops a car (collision.ts)
 const SAME_LEVEL = 1;    // …if its surface is within this of the road
 const MIN_RUN = 4, MIN_GAP = 4;
+const MIN_DECK_RUN = 1;  // a bridge keeps its short stretches too, between two gaps beside a merging ramp: there is a drop behind them
 
 interface Edge { x: number; z: number; y: number }
 interface Line { points: Edge[]; halfWidth: number; own: Set<StreetSegment>; deck: boolean }
@@ -114,7 +115,7 @@ export function planFences(segments: StreetSegment[], decks: BridgeDeck[], field
         stands.fill(true, a, b + 1);
       }
       for (const [a, b] of runs(true)) {
-        if (a > 0 && b < n - 1 && distance(a, b) < MIN_RUN) continue;
+        if (a > 0 && b < n - 1 && distance(a, b) < (deck ? MIN_DECK_RUN : MIN_RUN)) continue;
         for (let k = a; k < b; k++) {
           const p = edges[k], q = edges[k + 1];
           if (Math.hypot(q.x - p.x, q.z - p.z) < 1e-3) continue;

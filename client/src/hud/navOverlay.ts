@@ -1,9 +1,10 @@
 // The route on the road while navigating (TN-40): a thin blue line in the car's lane for the next 500 m, and blue turn
-// arrows in TN-37's style at the next 2 junctions where the route turns. Two meshes, one draw call each, sharing the
-// glow material of the magenta arrow.
+// arrows in TN-37's style at the next 2 junctions where the route turns. Two meshes, one draw call each, with the
+// glow look and clock of the magenta arrow.
 //
 // The line is rebuilt when the car has moved 25 m along the route, or when the route, the road graph or the arrowed
-// zones change; the arrows only when the set of arrowed junctions (or the queued turn riding on one) changes.
+// zones change; the arrows only when the set of arrowed junctions (or the queued turn riding on one) changes. Between
+// rebuilds the shader hides what the car has passed, frame by frame, so nothing is left behind it to vanish in one go.
 
 import * as THREE from 'three';
 import { ROAD_LINE_Y } from '../town/roads.ts';
@@ -11,7 +12,7 @@ import type { RoadGraph } from '../town/roadGraph.ts';
 import { lineSpans, ringPath, turnArrays, upcomingTurns, LINE_AHEAD, type NavTurn, type OnRoute } from '../nav/navTurns.ts';
 import type { WorldRoute } from '../nav/routeProgress.ts';
 import type { Height } from '../scene/lift.ts';
-import { createGlowMesh, toGeometry, type GlowMaterial } from './glowRibbon.ts';
+import { createGlowMaterial, createGlowMesh, toGeometry, type GlowMaterial } from './glowRibbon.ts';
 import { ARROW_Y } from './turnIntent.ts';
 import { buildRibbonArrays, LINE_LAYERS } from './turnArrow.ts';
 
@@ -30,8 +31,9 @@ export interface NavOverlay {
 
 /** `height(offset)` is where the overlay sits: a flat y, or a function that lifts it onto the road (TN-51). */
 export function createNavOverlay(scene: THREE.Scene, material: GlowMaterial, height: (offset: number) => Height = offset => offset): NavOverlay {
-  const line = createGlowMesh(material, 'navLine', 9);
-  const arrows = createGlowMesh(material, 'navArrows', 10);
+  const passed = createGlowMaterial(material.uniforms.uTime); // its own `uFrom`: the car's place on the route
+  const line = createGlowMesh(passed, 'navLine', 9);
+  const arrows = createGlowMesh(passed, 'navArrows', 10);
   scene.add(line, arrows);
 
   let cacheFor: { route: WorldRoute; graph: RoadGraph } | null = null;
@@ -77,6 +79,7 @@ export function createNavOverlay(scene: THREE.Scene, material: GlowMaterial, hei
     },
     update(route, along, graph, onRoute) {
       if (!route) { clear(); return; }
+      passed.uniforms.uFrom.value = along;
       const turns = turnsAhead(route, along, graph);
       const zones = turns.map(t => `${t.index}-${t.last}`).join(',');
 
@@ -91,8 +94,10 @@ export function createNavOverlay(scene: THREE.Scene, material: GlowMaterial, hei
         lineKey = lKey;
         lineRoute = route;
         lineAlong = along;
-        const pieces = lineSpans(route, along, LINE_AHEAD, turns.map(t => t.zone));
-        if (along + LINE_AHEAD >= route.cum[route.cum.length - 1]) pieces.push(ringPath(route.destination, RING_RADIUS));
+        // From a rebuild's length behind the car, hidden until it reverses.
+        const from = Math.max(0, along - LINE_REBUILD), end = route.cum[route.cum.length - 1];
+        const pieces = lineSpans(route, from, along - from + LINE_AHEAD, turns.map(t => t.zone));
+        if (along + LINE_AHEAD >= end) pieces.push(ringPath(route.destination, RING_RADIUS, end));
         replace(line, pieces.length ? toGeometry(buildRibbonArrays(pieces, LINE_LAYERS, height(LINE_Y))) : null);
       }
     },

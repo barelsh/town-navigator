@@ -67,6 +67,25 @@ test('center lines follow the ground at ROAD_LINE_Y', () => {
   for (const v of verticesOf(lines)) assert.ok(Math.abs(v.y - (slope.heightAt(v.x, v.z) + ROAD_LINE_Y)) < 0.35, 'within one dash of the slope');
 });
 
+test('in a dip nothing of a road sticks out above it, which would cover its name: not its round joints, not its dashes', () => {
+  // The ground climbs 40% away from x = 200 on both sides and 10% to the north. The road bends just beside the bottom.
+  const dip = fieldOf((x, n) => 10 + 0.4 * Math.abs(x - 200) + 0.1 * n);
+  const { meshes, kit } = build([road([[150, 250], [203, 252], [260, 240]])], dip);
+  assert.equal(meshes.length, 2);
+  for (const mesh of meshes) {
+    const above = mesh.material === kit.roads.line ? ROAD_LINE_Y : surfaceY(6);
+    const v = verticesOf(mesh);
+    for (let k = 0; k < v.length; k += 3) {
+      for (let i = 0; i <= 6; i++) for (let j = 0; i + j <= 6; j++) {
+        const [a, b, c] = [i / 6, j / 6, 1 - (i + j) / 6];
+        const at = (axis: 'x' | 'y' | 'z') => a * v[k][axis] + b * v[k + 1][axis] + c * v[k + 2][axis];
+        const over = at('y') - dip.heightAt(at('x'), at('z')) - above;
+        assert.ok(over < 0.004, `${over.toFixed(3)} m above the road at ${at('x').toFixed(1)}, ${at('z').toFixed(1)}`); // names lie 4 mm above the lines
+      }
+    }
+  }
+});
+
 test('a bridge deck runs straight over the valley, clear of the ground, with a side face', () => {
   const { meshes, network } = build([road([[100, 100], [300, 100]], { bridge: 'yes', layer: '1', '@grade': '60 60 200 0 1' })], valley);
   const deck = meshes.find(m => m.material instanceof THREE.MeshLambertMaterial && m.material.color.getHex() === ASPHALT)!;

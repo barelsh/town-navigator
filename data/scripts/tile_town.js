@@ -25,7 +25,8 @@
 // bitmask the client draws rock faces from.
 //
 // With the DEM present, every bridge and tunnel piece also gets `@grade` (grade.js): the chain's ground heights at its two
-// ends, so the client can run the deck straight between them instead of draping it over the valley.
+// ends, so the client can run the deck straight between them instead of draping it over the valley. Bridges that join each
+// other, as in an interchange, also get the height of every joint, the same on each of them.
 //
 // A tunnel that runs under a building is a passage through it (passages.js): both get `@passage`, and the way is
 // then treated as a road on the ground.
@@ -316,7 +317,7 @@ function assign(source, size, grades = new Map(), lifts = new Map()) {
 function gradeChains(source, groundAt) {
   const ways = source.features
     .filter((f) => f.geometry?.type === 'LineString' && f.id !== undefined && gradeKind(f.properties))
-    .map((f) => ({ id: f.id, kind: gradeKind(f.properties), layer: f.properties.layer, coords: f.geometry.coordinates, nodes: f.osm?.nodes }));
+    .map((f) => ({ id: f.id, kind: gradeKind(f.properties), layer: f.properties.layer, highway: f.properties.highway, half: halfWidthOf(f.properties), coords: f.geometry.coordinates, nodes: f.osm?.nodes }));
   return buildGradeChains(ways, groundAt);
 }
 
@@ -553,8 +554,8 @@ function main() {
     if (survey) console.log(surveySummary(survey, source.bbox));
     else console.log(`Survey: none for ${town}`);
     if (survey) console.log(`Rock: ${rock.cells} cells in ${rock.tiles} tiles, from ${cliffs.length} cliffs`);
-    const { chains, bridges, tunnels, fallbacks } = graded.stats;
-    console.log(`Graded: ${chains} chains (${bridges} bridges, ${tunnels} tunnels), ${fallbacks} branching fallbacks`);
+    const { chains, bridges, tunnels, networks, fallbacks } = graded.stats;
+    console.log(`Graded: ${chains} chains (${bridges} bridges, ${tunnels} tunnels), ${networks} networks of joined bridges, ${fallbacks} branching fallbacks`);
     const deepest = Math.max(0, ...works.underpasses.map((u) => u.drop));
     console.log(`Underpasses: ${works.underpasses.length} lowered, up to ${deepest.toFixed(2)} m (${works.underpasses.map((u) => `${u.id} ${u.drop.toFixed(2)}`).join(', ')})`);
     const short = works.crossings.filter((c) => c.cut > 0), of = (kind) => short.filter((c) => c.under.kind === kind).length;

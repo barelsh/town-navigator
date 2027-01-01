@@ -128,6 +128,7 @@ export function buildChunk(
   const trees = addTrees(groundDetail, planted, kit.trees, kit.ground);
   const playsets = addPlaysets(groundDetail, placePlaysets(features), kit.playsets, kit.ground);
   groundDetail.visible = ground === 'detailed';
+  kit.ground.trim();
   let disposed = false;
   return {
     group,

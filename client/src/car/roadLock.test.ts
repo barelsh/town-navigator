@@ -46,6 +46,9 @@ function drive(lock: RoadLock, graph: RoadGraph, from: Pose, speed: number, seco
 // zones and the car takes the straightest road at a junction. The zone tests further down use `zonedGraphOf`.
 const graphOf = (roads: Road[]): RoadGraph => createRoadGraph(segmentsOf(roads), []);
 
+// A car rounds the corners of its road, so in a bend it is a little inside the center line it follows on the straight.
+const BEND = 0.25, RING = 0.75; // m: on a road, and at any speed around a small roundabout
+
 const straight: Road = { highway: 'tertiary', coords: [[0, 0], [0, 100]] };
 
 test('follows a straight segment 1.75 m right of the center line', () => {
@@ -146,7 +149,7 @@ test('continues along Jabotinsky through the crossing at the origin', () => {
   const start = lock.engage({ x: 31, z: 26, heading: Math.atan2(-31, -26) }, graph)!;
   const poses = drive(lock, graph, start, 10, 6); // 60 m: through (0, 0) and 19.5 m on
   const end = poses.at(-1)!;
-  assert.ok(distanceToRoads(end, [JABOTINSKY_WEST]) < 1e-6, 'still on the carriageway');
+  assert.ok(distanceToRoads(end, [JABOTINSKY_WEST]) < BEND, 'still on the carriageway');
   assert.ok(end.x < -8, `at ${end.x}, ${-end.z}`);
 });
 
@@ -155,7 +158,7 @@ test('one-way roads drive on the center line', () => {
   const lock = createRoadLock();
   const start = lock.engage({ x: 88, z: 59, heading: Math.atan2(-50, -28) }, graph)!; // (88, -59), with the traffic
   assert.ok(distanceToRoads(start, [JABOTINSKY_WEST]) < 1e-6);
-  for (const p of drive(lock, graph, start, 10, 8)) assert.ok(distanceToRoads(p, [JABOTINSKY_WEST]) < 1e-6);
+  for (const p of drive(lock, graph, start, 10, 8)) assert.ok(distanceToRoads(p, [JABOTINSKY_WEST]) < BEND);
 });
 
 test('a one-way road only has one way to face', () => {
@@ -209,7 +212,7 @@ test('crosses many short segments and a junction in one big step', () => {
   const big = createRoadLock();
   const from = big.engage({ x: 31, z: 26, heading: Math.atan2(-31, -26) }, crossing)!;
   const past = big.step(from, 60 / 1.2, 1.2, crossing); // 60 m: over the crossing in one step
-  assert.ok(distanceToRoads(past, [JABOTINSKY_WEST]) < 1e-6);
+  assert.ok(distanceToRoads(past, [JABOTINSKY_WEST]) < BEND);
   assert.ok(past.x < -8);
 });
 
@@ -219,7 +222,40 @@ test('at 150 km/h the car never leaves the road', () => {
   const start = lock.engage({ x: 138, z: 89, heading: Math.atan2(-25, -16) }, graph)!;
   const poses = drive(lock, graph, start, 150 / 3.6, 15); // down Jabotinsky, over the crossing, around the roundabout
   assert.ok(poses.length > 200);
-  for (const p of poses) assert.ok(distanceToRoads(p, AREA) < 1e-6, `left the roads at ${p.x}, ${-p.z}`);
+  for (const p of poses) assert.ok(distanceToRoads(p, AREA) < RING, `left the roads at ${p.x}, ${-p.z}`);
+});
+
+test('a sharp corner in the road is braked for and rounded, not turned on the spot', () => {
+  const corner: Road = { highway: 'residential', coords: [[0, 0], [0, 100], [100, 100]] }; // north, then 90 degrees east
+  const graph = graphOf([corner]);
+  const lock = createRoadLock();
+  const dt = 1 / 60, limit = 50 / 3.6;
+  let pose: Pose = lock.engage({ x: 0, z: -20, heading: NORTH }, graph)!;
+  let speed = limit, slowest = limit, turnRate = 0;
+  for (let t = 0; t < 10; t += dt) {
+    const cap = lock.speedCap;
+    speed = cap !== undefined && speed > cap ? Math.max(cap, speed - CAP_BRAKE * dt) : Math.min(limit, speed + 14 * dt); // as carController does
+    const next = lock.step(pose, speed, dt, graph);
+    turnRate = Math.max(turnRate, Math.abs(Math.atan2(Math.sin(next.heading - pose.heading), Math.cos(next.heading - pose.heading))) / dt);
+    assert.ok(distanceToRoads(next, [corner]) < 2.5, 'stays on its half of the road'); // the lane is 1.75 m off the center line
+    slowest = Math.min(slowest, speed);
+    pose = next;
+  }
+  assert.ok(slowest > 15 / 3.6 && slowest < 30 / 3.6, `slowed to ${slowest * 3.6} km/h`);
+  assert.ok(turnRate < 2, `turned at ${turnRate} rad/s`); // it was 10 when it pivoted at the corner
+  near(pose.heading, Math.PI / 2, 1e-3);
+  near(pose.z, -100 + LANE_OFFSET, 1e-3); // back in its lane, exactly
+  near(speed, limit, 1e-6);
+});
+
+test('a gentle bend has no speed cap', () => {
+  const graph = graphOf([{ highway: 'secondary', coords: [[0, 0], [0, 100], [17, 198]] }]); // 10 degrees
+  const lock = createRoadLock();
+  let pose: Pose = lock.engage({ x: 0, z: -20, heading: NORTH }, graph)!;
+  for (let i = 0; i < 100; i++) {
+    pose = lock.step(pose, 25, DT, graph);
+    assert.equal(lock.speedCap, undefined);
+  }
 });
 
 test('keeps its place when the graph is rebuilt', () => {
@@ -247,7 +283,7 @@ test('reset after a teleport lands on the new road and keeps the lock on', () =>
   lock.engage({ x: 0, z: 0, heading: 0 }, graph);
   const moved = lock.reset({ x: 20, z: -71, heading: SOUTH }, graph)!; // on the east end of the service road
   assert.equal(lock.active, true);
-  assert.ok(distanceToRoads(moved, [SERVICE_NORTH]) < 1.01);
+  assert.ok(distanceToRoads(moved, [SERVICE_NORTH]) < 1 + BEND);
   assert.equal(createRoadLock().reset({ x: 0, z: 0, heading: 0 }, graph), null); // off: nothing to reset
 });
 
@@ -683,6 +719,46 @@ test('an intent with no exit on that side stays queued for the next zone', () =>
   assert.equal(frames[out].intent, 'right');
   assert.ok(distanceToRoads(frames[out + 10].pose, [SERVICE_NORTH]) < 2.5 && frames[out + 10].pose.z > -22, 'went straight on, south along the service road');
   assert.equal(pickTarget(centerOf(graph, [12, 22]), headingXY(-3, -4), 'right')?.byIntent, false);
+});
+
+// The ramp off the trunk road at E 1114, N 997: it leaves 4 degrees to the right of the road going on.
+const TRUNK_IN: Road = { highway: 'trunk', oneway: true, coords: [[-66.74, 3.18], [0, 0]] };
+const TRUNK_ON: Road = { highway: 'trunk', oneway: true, coords: [[0, 0], [385.86, -9.02]] };
+const RAMP: Road = { highway: 'trunk_link', oneway: true, coords: [[0, 0], [207.77, -18.77], [379.52, -29.64]] };
+
+test('a queued turn takes the slip road at a fork, however small its angle, without slowing on the main road', () => {
+  const graph = zonedGraphOf([TRUNK_IN, TRUNK_ON, RAMP]);
+  const ride = (side: Side | null) => {
+    const lock = createRoadLock();
+    const start = lock.engage({ x: -65, z: -3, heading: headingXY(66.74, -3.18) }, graph)!;
+    const frames = rideTurn(lock, graph, start, 110 / 3.6, 6, { on: (t, l) => { if (t === 0 && side) l.press(side); } });
+    return { frames, end: frames[frames.length - 1] };
+  };
+  const right = ride('right');
+  assert.ok(distanceToRoads(right.end.pose, [RAMP]) < 0.1 && distanceToRoads(right.end.pose, [TRUNK_ON]) > 5, 'on the ramp');
+  assert.equal(right.end.intent, null, 'used up');
+  assert.ok(right.frames.some(f => f.arrow), 'the arrow shows the ramp');
+  assert.ok(right.frames.every(f => f.speed > 109 / 3.6), 'a ramp this gentle is taken at speed');
+  // Straight on without a turn, and with one to the left: the road going on is no left turn, so it stays queued.
+  for (const side of [null, 'left'] as const) {
+    const { frames, end } = ride(side);
+    assert.ok(distanceToRoads(end.pose, [TRUNK_ON]) < 0.1, `${side}: on the main road`);
+    assert.equal(end.intent, side);
+    assert.ok(frames.every(f => !f.arrow));
+  }
+});
+
+test('leaving a junction just before a bend, the car does not jump sideways', () => {
+  const bend: Road = { highway: 'tertiary', coords: [[0, -60], [0, 0], [0, 8], [20, 14], [60, 26]] }; // the bend is 1 m past the zone's edge
+  const graph = zonedGraphOf([bend, { highway: 'tertiary', coords: [[0, 0], [-60, 0]] }]);
+  const lock = createRoadLock();
+  const start = lock.engage({ x: 0, z: 50, heading: NORTH }, graph)!;
+  const frames = rideTurn(lock, graph, start, 6, 12);
+  assert.ok(frames.some(f => f.mode === 'free') && frames[frames.length - 1].mode === 'locked' && frames[frames.length - 1].pose.x > 10, 'through the junction and around the bend');
+  for (let i = 1; i < frames.length; i++) {
+    const moved = Math.hypot(frames[i].pose.x - frames[i - 1].pose.x, frames[i].pose.z - frames[i - 1].pose.z);
+    assert.ok(moved < frames[i].speed * DT + 0.25, `${moved} m in one frame at ${frames[i].t} s`);
+  }
 });
 
 test('auto-steer leaves the zone on the target exit at the turn speed', () => {

@@ -3,14 +3,14 @@
 //
 // The arrow is a single mesh, one draw call: a white halo, a half-strength white body, a flowing white core and a head, all
 // layers of one geometry, in the glow look of glowRibbon.ts. The geometry is rebuilt only when the arrow's path changes,
-// about once per junction. While navigating (TN-40), a queued turn on the route gets a blue rim and a ✓ on the chip.
+// about once per junction; the part the car has driven over is hidden frame by frame. While navigating (TN-40), a queued turn on the route gets a blue rim and a ✓ on the chip.
 
 import type * as THREE from 'three';
 import type { Side, TurnArrow } from '../car/roadLock.ts';
 import { ROAD_LINE_Y } from '../town/roads.ts';
 import type { Height } from '../scene/lift.ts';
 import { createGlowMesh, toGeometry, type GlowMaterial } from './glowRibbon.ts';
-import { buildArrowArrays } from './turnArrow.ts';
+import { buildArrowArrays, passedAlong } from './turnArrow.ts';
 import { TICK, TRIANGLE_LEFT, TRIANGLE_RIGHT } from './icons.ts';
 
 export const ARROW_Y = ROAD_LINE_Y + 0.04; // above the road, the center lines and the debug overlay
@@ -18,6 +18,8 @@ export const ARROW_Y = ROAD_LINE_Y + 0.04; // above the road, the center lines a
 export interface TurnIntentOptions {
   /** The queued turn is the route's turn at that junction (TN-40). */
   onRoute?: boolean;
+  /** The car: the arrow is hidden up to it. */
+  car?: { x: number; z: number };
 }
 
 export interface TurnIntent {
@@ -36,12 +38,13 @@ export function createTurnIntent(scene: THREE.Scene, material: GlowMaterial, hei
   const mesh = createGlowMesh(material, 'turnArrow', 11); // over the navigation overlay's blue
   scene.add(mesh);
   let builtFor = -1; // the arrow version on screen
+  let passed = { index: 0, along: 0 }; // where the car is on it
 
   let chipSide: Side | null = null;
   let chipOnRoute = false;
   return {
     invalidate() { builtFor = -1; },
-    update(intent, arrow, seconds, { onRoute = false } = {}) {
+    update(intent, arrow, seconds, { onRoute = false, car } = {}) {
       const routed = intent !== null && onRoute;
       if (intent !== chipSide || routed !== chipOnRoute) {
         chipSide = intent;
@@ -59,7 +62,10 @@ export function createTurnIntent(scene: THREE.Scene, material: GlowMaterial, hei
         builtFor = arrow.version;
         mesh.geometry.dispose();
         mesh.geometry = toGeometry(buildArrowArrays(arrow.path, arrow.heading, height(ARROW_Y)));
+        passed = { index: 0, along: 0 };
       }
+      if (car) passed = passedAlong(arrow.path, car, passed.index);
+      material.uniforms.uFrom.value = passed.along;
     },
   };
 }

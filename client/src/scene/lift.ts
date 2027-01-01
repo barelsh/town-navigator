@@ -13,15 +13,19 @@ export function heightsAlong(path: ReadonlyArray<{ x: number; z: number }>, heig
   return path.map(p => (near = height(p.x, p.z, near)));
 }
 
-/** A path with a point at least every `step` meters, for a ribbon that bends with the ground. */
-export function densify<P extends { x: number; z: number }>(path: P[], step: number): P[] {
+/** A path with a point at least every `step` meters, for a ribbon that bends with the ground. Points in between get their own `along`. */
+export function densify<P extends { x: number; z: number; along?: number }>(path: P[], step: number): P[] {
   const out: P[] = [];
   for (let i = 0; i < path.length; i++) {
     out.push(path[i]);
     if (i + 1 >= path.length) break;
     const a = path[i], b = path[i + 1];
     const pieces = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / step);
-    for (let k = 1; k < pieces; k++) out.push({ ...a, x: a.x + (b.x - a.x) * k / pieces, z: a.z + (b.z - a.z) * k / pieces });
+    for (let k = 1; k < pieces; k++) {
+      const p = { ...a, x: a.x + (b.x - a.x) * k / pieces, z: a.z + (b.z - a.z) * k / pieces };
+      if (a.along !== undefined && b.along !== undefined) p.along = a.along + (b.along - a.along) * k / pieces;
+      out.push(p);
+    }
   }
   return out;
 }

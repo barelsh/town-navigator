@@ -8,7 +8,7 @@ import { addBridgeConcrete, deckFloor, deckUnder, planPiers, underDeck } from '.
 import { fenceOverlap } from './collision.ts';
 import { drawFences, planFences } from './fences.ts';
 import { addRoads, createRoadKit, deckOf } from './roads.ts';
-import { liftAt, liftOf } from './roadStyles.ts';
+import { deckAt, gradeOf, isBridgeEnd, liftAt, liftOf } from './roadStyles.ts';
 import { Batch } from './tunnels.ts';
 
 const close = (a: number, b: number, eps = 0.02, what = '') => assert.ok(Math.abs(a - b) <= eps, `${what} ${a} is not ${b}`);
@@ -56,6 +56,19 @@ test('liftOf and liftAt: straight between the stamped points, null when malforme
   const lift = liftOf({ '@lift': '0 1 10 2 30 0' })!;
   close(liftAt(lift, 5), 1.5); close(liftAt(lift, 20), 1); close(liftAt(lift, 99), 0);
   for (const bad of [undefined, '', '0 1', '0 1 2', 'a b c d']) assert.equal(liftOf({ '@lift': bad } as never), null);
+});
+
+test('gradeOf and deckAt: straight between the ends and the joints with other bridges, where the bridge does not end', () => {
+  const straight = gradeOf({ '@grade': '50 80 300 0 1' } as never)!;
+  close(deckAt(straight, 150), 65);
+  assert.deepEqual([isBridgeEnd(straight, 0), isBridgeEnd(straight, 150), isBridgeEnd(straight, 300)], [true, false, true]);
+  // Joints 100 m along it and at its far end.
+  const joined = gradeOf({ '@grade': '50 80 300 0 1 100 70 300 80' } as never)!;
+  close(deckAt(joined, 50), 60); close(deckAt(joined, 100), 70); close(deckAt(joined, 200), 75); close(deckAt(joined, 999), 80);
+  assert.deepEqual([isBridgeEnd(joined, 0), isBridgeEnd(joined, 300)], [true, false]);
+  const second = gradeOf({ '@grade': '50 80 300 250 -1 100 70 300 80' } as never)!; // a tile's piece, against the chain
+  close(deckAt(second, 50), 75); close(deckAt(second, 200), 60);
+  assert.equal(gradeOf({ '@grade': '50 80 300 0 1 100' } as never), null);
 });
 
 test('heightAt: fills raise, cuts lower, slopes run out at 1:1.5, and each side of a bridge end reads its own ground', () => {
@@ -148,6 +161,14 @@ test('fences: parapets along the deck, guardrails on the embankment, gaps where 
   const open = planFences(more.segments, more.decks, field).filter(f => f.kind === 'guardrail' && -f.az > 204 && f.az < 0);
   assert.ok(open.every(f => Math.max(f.ax, f.bx) < 188.1 || Math.min(f.ax, f.bx) > 191.9), 'the side road stays open');
   assert.equal(planFences(roads.segments.filter(s => s.ya === undefined), [], flatField()).length, 0, 'level ground has none');
+});
+
+test('fences: a bridge keeps a short parapet between two ramps, where a road on the ground would leave it out', () => {
+  const deck = { points: [{ x: 0, z: 0, y: 10 }, { x: 60, z: 0, y: 10 }], halfWidth: 4.5, surface: 0, ends: [true, true] as [boolean, boolean] };
+  const ramp = (x: number) => ({ ax: x, az: 0, bx: x, bz: 40, halfWidth: 2, name: undefined, drivable: true, oneway: 0 as const, ya: 10, yb: 10 });
+  const fences = planFences([ramp(20), ramp(30)], [deck], { heightAt: () => 0 }).filter(f => f.az > 4 && f.bz > 4); // the ramps' side
+  const covered = (x: number) => fences.some(f => Math.min(f.ax, f.bx) <= x && Math.max(f.ax, f.bx) >= x);
+  assert.deepEqual([10, 20, 25, 30, 40].map(covered), [true, false, true, false, true]);
 });
 
 test('fenceOverlap: stops a car on the deck, not one on the road below', () => {

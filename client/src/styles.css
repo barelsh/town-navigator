@@ -50,7 +50,7 @@ kbd {
 #drive-bar .speed { padding: 0 0 0 24px; line-height: var(--bar); white-space: nowrap; }
 #speed { font-size: 58px; font-weight: 600; }
 #drive-bar .speed span:last-child { margin-left: 4px; font-size: 16px; color: var(--sub); }
-#drive-bar .cell { padding-top: 13px; }
+#drive-bar .cell { padding: 13px 0 0 14px; } /* room for a three-digit limit */
 #road-pill { display: flex; flex-direction: column; align-items: flex-start; border: 0; font: inherit; color: inherit; text-align: left; white-space: nowrap; cursor: pointer; pointer-events: auto; }
 #drive-bar #road-pill { padding: 13px 0 0 16px; }
 #road-pill kbd { position: absolute; right: 14px; bottom: 8px; min-width: 0; height: auto; padding: 0; border: 0; background: none; font-size: 15px; line-height: 20px; color: inherit; }
@@ -106,9 +106,9 @@ body:has(dialog[open]) #top-right { visibility: hidden; } /* an open panel takes
 #nav-card .nav-then { display: flex; align-items: center; gap: 10px; box-sizing: border-box; height: 44px; padding: 0 24px; background: var(--panel-ink); color: rgb(255 255 255 / 0.85); font-size: 16.5px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.25); }
 #nav-card .nav-then svg { width: 20px; height: 20px; flex: none; color: #fff; }
 #nav-card .nav-then b { font-weight: 600; color: #fff; }
-/* fills over the last 500 m; --near goes 0 to 1 */
+/* fills over the last 500 m; navCard.ts scales it from 0 to 1 */
 #nav-card .nav-near { height: 6px; background: #4a548f; }
-#nav-card .nav-near i { display: block; height: 100%; background: var(--route); transform: scaleX(var(--near, 0)); transform-origin: 0 50%; }
+#nav-card .nav-near i { display: block; height: 100%; background: var(--route); transform: scaleX(0); transform-origin: 0 50%; }
 #nav-card .nav-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; box-sizing: border-box; min-height: 70px; padding: 10px 12px 8px 24px; background: var(--panel); }
 #nav-card .nav-dest { display: block; text-align: left; font-size: 23px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
 #nav-card .nav-left { font-size: 16px; line-height: 20px; color: var(--sub); }
@@ -125,7 +125,7 @@ body:has(dialog[open]) #top-right { visibility: hidden; } /* an open panel takes
 @media (prefers-reduced-motion: reduce) { #nav-card.pulse .nav-near { animation: none; } }
 
 #compass { position: relative; display: flex; align-items: center; gap: 10px; box-sizing: border-box; height: 62px; padding: 0 24px; background: var(--panel); }
-#nav-card:not([hidden]):has(.nav-foot) + #compass::before { content: ""; position: absolute; top: 0; left: 24px; right: 24px; height: 1px; background: var(--rule); }
+#nav-card:not([hidden]):has(.nav-foot:not([hidden])) + #compass::before { content: ""; position: absolute; top: 0; left: 24px; right: 24px; height: 1px; background: var(--rule); }
 #compass svg { flex: none; width: 46px; height: 46px; margin-left: -4px; overflow: visible; }
 #compass circle { fill: none; stroke: var(--ink); stroke-width: 2; }
 #compass .north { fill: var(--red); stroke: none; }

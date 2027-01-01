@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildGradeChains, gradeKind } = require('./grade.js');
+const { halfWidthOf } = require('./roadRules.js');
 const { NEED, ROADS, WATERWAYS, buildEarthworks, earthworkBox, liftString } = require('./earthworks.js');
 
 const close = (a, b, eps = 0.011, what = '') => assert.ok(Math.abs(a - b) <= eps, `${what} ${a} is not ${b}`);
@@ -11,7 +12,7 @@ const line = (id, coordinates, properties, nodes) => ({ type: 'Feature', id, pro
 /** Runs grades and earthworks over features. */
 function plan(features, groundAt) {
   const ways = features.filter((f) => gradeKind(f.properties))
-    .map((f) => ({ id: f.id, kind: gradeKind(f.properties), layer: f.properties.layer, coords: f.geometry.coordinates, nodes: f.osm.nodes }));
+    .map((f) => ({ id: f.id, kind: gradeKind(f.properties), layer: f.properties.layer, highway: f.properties.highway, half: halfWidthOf(f.properties), coords: f.geometry.coordinates, nodes: f.osm.nodes }));
   const { grades } = buildGradeChains(ways, groundAt);
   return { grades, ...buildEarthworks(features, grades, groundAt) };
 }
@@ -120,7 +121,7 @@ test('Rosh HaAyin: every crossing ends up with its clearance', { skip: !fs.exist
   const groundAt = (x, y) => field.groundAt(x, -y);
   const works = plan(JSON.parse(fs.readFileSync(TOWN)).features.map((f) => ({ osm: {}, ...f })), groundAt);
   const short = works.crossings.filter((c) => c.cut > 0), count = (kind) => short.filter((c) => c.under.kind === kind).length;
-  assert.deepEqual([short.length, count('road'), count('path'), count('water')], [53, 18, 16, 19]);
+  assert.deepEqual([short.length, count('road'), count('path'), count('water')], [49, 18, 12, 19]);
 
   const find = (a, b) => works.crossings.find((c) => c.bridge.id === `way/${a}` && c.under.id === `way/${b}`);
   const near = (c, separation, lift, cut) => { close(c.separation, separation, 0.05); close(c.lift, lift, 0.05); close(c.cut, cut, 0.05); };

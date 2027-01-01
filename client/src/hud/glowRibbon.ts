@@ -1,17 +1,18 @@
 // The glowing ribbon look shared by TN-37's turn arrow and the navigation overlay (TN-40): lit by nothing, added to
 // what is behind it so it reads as light projected on the road, with a dashed white core that flows along the path.
-// One material serves every glow mesh; its `uTime` is set once per frame.
+// The turn arrow and the route have a material each and share `uTime`, which is set once per frame.
 
 import * as THREE from 'three';
 import type { ArrowArrays } from './turnArrow.ts';
 
 const DASH_ON = 1.2, DASH_PERIOD = 2.8, FLOW_SPEED = 4; // m, m, m/s
 
-export type GlowMaterial = THREE.ShaderMaterial & { uniforms: { uTime: { value: number } } };
+export type GlowMaterial = THREE.ShaderMaterial & { uniforms: { uTime: { value: number }; uFrom: { value: number } } };
 
-export function createGlowMaterial(): GlowMaterial {
+/** `uTime` may be shared, so one clock runs several materials. Whatever is less than `uFrom` meters along its path is hidden. */
+export function createGlowMaterial(uTime = { value: 0 }): GlowMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 } },
+    uniforms: { uTime, uFrom: { value: -1e9 } },
     vertexShader: `
       attribute vec4 color;
       attribute float along;
@@ -27,10 +28,12 @@ export function createGlowMaterial(): GlowMaterial {
       }`,
     fragmentShader: `
       uniform float uTime;
+      uniform float uFrom;
       varying vec4 vColor;
       varying float vAlong;
       varying float vCore;
       void main() {
+        if (vAlong < uFrom) discard;
         if (vCore > 0.5 && fract((vAlong - uTime * ${FLOW_SPEED.toFixed(1)}) / ${DASH_PERIOD.toFixed(1)}) > ${(DASH_ON / DASH_PERIOD).toFixed(4)}) discard;
         gl_FragColor = vColor; // additive blending adds rgb times alpha to what is behind
       }`,

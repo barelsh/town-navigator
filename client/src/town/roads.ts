@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import type { RoadFeature, TownFeature } from '@town-navigator/shared';
 import type { Point2 } from './geometry.ts';
 import type { HeightField, Portal } from '../scene/heightField.ts';
-import { clip, drapeTriangles, type P } from './drape.ts';
-import { BRIDGE_SIDE_COLOR, CONCRETE, MIN_DRIVABLE_LAYER, ROAD_LINE_Y, ROAD_RANK_GAP, deckAt, gradeKindOf, gradeOf, liftAt, liftOf, onewayOf, roadStyle, roadSurfaceY, type RoadStyle } from './roadStyles.ts';
+import { clip, cutToCells, drapePolygons, drapeTriangles, type P } from './drape.ts';
+import { BRIDGE_SIDE_COLOR, CONCRETE, MIN_DRIVABLE_LAYER, ROAD_LINE_Y, ROAD_RANK_GAP, deckAt, gradeKindOf, gradeOf, isBridgeEnd, liftAt, liftOf, onewayOf, roadStyle, roadSurfaceY, type RoadStyle } from './roadStyles.ts';
 import { archOf, COVER_STEP, framesOf, SLAB, tunnelDeck, type BorePlan } from './tunnels.ts';
-import { createStreetLabels, type LabelKit, type StreetLabels } from './streetLabels.ts';
+import { createStreetLabels, type LabelKit, type Lay, type StreetLabels } from './streetLabels.ts';
 
 const LINE_WIDTH = 0.25;
 const DASH_LENGTH = 2.2;
@@ -98,6 +98,8 @@ interface SurfaceBucket {
   color: number;
   /** Flat triangles (y = 0, z = -north). Draped, they are cut to the terrain's cells and lifted. */
   positions: number[];
+  /** Draped only: round joints where the ground dips, as east, north outlines, cut and lifted like the triangles. */
+  discs: P[][];
   /** Draped only: triangles already at their world height (joints, graded decks) and their normals. */
   fixed: number[];
   fixedNormals: number[];
@@ -111,6 +113,12 @@ export function addQuad(out: number[], ax: number, az: number, bx: number, bz: n
     ax + sx, 0, az + sz, ax - sx, 0, az - sz, bx - sx, 0, bz - sz,
     ax + sx, 0, az + sz, bx - sx, 0, bz - sz, bx + sx, 0, bz + sz
   );
+}
+
+/** The quad of addQuad as an east, north outline. */
+function outline(ax: number, az: number, bx: number, bz: number, halfWidth: number): P[] {
+  const length = Math.hypot(bx - ax, bz - az), sx = (bz - az) / length * halfWidth, sz = -(bx - ax) / length * halfWidth;
+  return [[ax + sx, -az - sz], [ax - sx, -az + sz], [bx - sx, -bz + sz], [bx + sx, -bz - sz]];
 }
 
 export function addDisc(out: number[], x: number, z: number, radius: number): void {
@@ -146,10 +154,16 @@ function addSlopedQuad(out: number[], ax: number, ay: number, az: number, bx: nu
   );
 }
 
-/** Center line dashes along a to b. `yAt` gives the height at a dash end; without it the dashes are flat at y = 0. */
+const BEND = 0.002; // meters a straight dash or a round joint may be off the ground in its middle: half of what the street labels lie above the road
+
+/**
+ * Center line dashes along a to b. `yAt` gives the height at a dash end; without it the dashes are flat at y = 0.
+ * On the ground (`bent` given) a dash that the road bends or tilts under goes to `bent` instead, as an east, north outline,
+ * to be cut to the ground: a straight, level one would sink in or stick out.
+ */
 function addDashes(
   out: number[], ax: number, az: number, bx: number, bz: number, length: number, travelled: number,
-  yAt?: (x: number, z: number) => number,
+  yAt?: (x: number, z: number) => number, bent?: P[][],
 ): void {
   const ux = (bx - ax) / length, uz = (bz - az) / length;
   const end = travelled + length;
@@ -158,25 +172,38 @@ function addDashes(
     const to = Math.min(dash + DASH_LENGTH, end) - travelled;
     if (to > from) {
       const x0 = ax + ux * from, z0 = az + uz * from, x1 = ax + ux * to, z1 = az + uz * to;
-      if (yAt) addSlopedQuad(out, x0, yAt(x0, z0), z0, x1, yAt(x1, z1), z1, LINE_WIDTH / 2);
-      else addQuad(out, x0, z0, x1, z1, LINE_WIDTH / 2);
+      if (!yAt) { addQuad(out, x0, z0, x1, z1, LINE_WIDTH / 2); continue; }
+      const y0 = yAt(x0, z0), y1 = yAt(x1, z1);
+      const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2, middle = yAt(mx, mz);
+      const uneven = () => Math.abs(middle - (y0 + y1) / 2) > BEND
+        || Math.abs(yAt(mx - uz * LINE_WIDTH / 2, mz + ux * LINE_WIDTH / 2) - middle) > BEND;
+      if (bent && uneven()) bent.push(outline(x0, z0, x1, z1, LINE_WIDTH / 2));
+      else addSlopedQuad(out, x0, y0, z0, x1, y1, z1, LINE_WIDTH / 2);
     }
   }
 }
 
-/** A disc like addDisc, lifted: each rim point takes the ground height there, and every vertex the normal of the center. */
-function addLiftedDisc(out: number[], normals: number[], field: HeightField, x: number, z: number, radius: number, lift: number): void {
-  const n = { x: 0, y: 1, z: 0 };
-  field.normalAt(x, z, n);
-  const rim = (i: number): [number, number, number] => {
+/**
+ * A disc like addDisc, on the ground: each rim point takes the height there, and every vertex the normal of the center.
+ * Where the ground dips under it, its straight spokes would stick out over the road and its label: it goes to `discs`.
+ */
+function addLiftedDisc({ fixed, fixedNormals, discs }: SurfaceBucket, field: HeightField, x: number, z: number, radius: number, lift: number): void {
+  const y = field.heightAt(x, z);
+  const rim = Array.from({ length: JOINT_SEGMENTS }, (_, i): [number, number, number] => {
     const angle = (i / JOINT_SEGMENTS) * Math.PI * 2;
     const px = x + Math.cos(angle) * radius, pz = z + Math.sin(angle) * radius;
-    return [px, field.heightAt(px, pz) + lift, pz];
-  };
-  const center: [number, number, number] = [x, field.heightAt(x, z) + lift, z];
+    return [px, field.heightAt(px, pz), pz];
+  });
+  const half = JOINT_SEGMENTS / 2; // in a dip the center is lower than midway between opposite rim points
+  if (rim.slice(0, half).some((p, i) => (p[1] + rim[i + half][1]) / 2 - y > BEND)) {
+    discs.push(rim.map(([px, , pz]): P => [px, -pz]).reverse()); // reversed: facing up
+    return;
+  }
+  const n = field.normalAt(x, z, { x: 0, y: 1, z: 0 });
+  for (const p of rim) p[1] += lift;
   for (let i = 0; i < JOINT_SEGMENTS; i++) {
-    out.push(...center, ...rim(i + 1), ...rim(i));
-    for (let k = 0; k < 3; k++) normals.push(n.x, n.y, n.z);
+    fixed.push(x, y + lift, z, ...rim[(i + 1) % JOINT_SEGMENTS], ...rim[i]);
+    for (let k = 0; k < 3; k++) fixedNormals.push(n.x, n.y, n.z);
   }
 }
 
@@ -212,6 +239,19 @@ export function profileY(profile: DeckPoint[], x: number, z: number): number {
     if (distance < closest) { closest = distance; best = a.y + (b.y - a.y) * t; }
   }
   return best;
+}
+
+const LABEL_DECK_STEP = 1.25; // meters: small enough pieces to follow a deck's profile
+
+/** Lays flat triangles on a graded deck, in small pieces. */
+function layOnDeck(flat: number[], profile: DeckPoint[]): number[] {
+  const out: number[] = [];
+  for (let k = 0; k + 8 < flat.length; k += 9) {
+    cutToCells([[flat[k], -flat[k + 2]], [flat[k + 3], -flat[k + 5]], [flat[k + 6], -flat[k + 8]]], piece => {
+      for (let c = 1; c + 1 < piece.length; c++) for (const [x, n] of [piece[0], piece[c], piece[c + 1]]) out.push(x, profileY(profile, x, -n), -n);
+    }, LABEL_DECK_STEP);
+  }
+  return out;
 }
 
 /** Appends a triangle list's flat face normals. */
@@ -279,6 +319,7 @@ export function addRoads(
   const buckets = new Map<string, SurfaceBucket>();
   const linePositions: number[] = [];
   const flatLines: number[] = []; // dashes near a tunnel's cover, still flat: cut to the ground like a road
+  const bentLines: P[][] = []; // and those on uneven ground
   const sidePositions: number[] = [];
   const sideNormals: number[] = [];
 
@@ -286,7 +327,7 @@ export function addRoads(
     const key = `${layer}:${color}`;
     let bucket = buckets.get(key);
     if (!bucket) {
-      bucket = { layer, color, positions: [], fixed: [], fixedNormals: [] };
+      bucket = { layer, color, positions: [], discs: [], fixed: [], fixedNormals: [] };
       buckets.set(key, bucket);
     }
     return bucket;
@@ -306,7 +347,7 @@ export function addRoads(
     const lift = grade && kind === 'bridge' ? liftOf(road.properties) : null; // over what it crosses (TN-55)
     const drivable = style.layer >= MIN_DRIVABLE_LAYER;
     let travelled = 0;
-    let roadHeight: ((x: number, z: number) => number) | undefined = field && ((x, z) => field.heightAt(x, z)); // for labels
+    let lay: Lay | undefined = field && (flat => drapeTriangles(flat, field).position); // for labels
     let deck: DeckPoint[] | undefined;
     // The straight grade above the datum, clamped by the bare ground under it: a bridge is never lower than the ground.
     // A tunnel dips under it to make room for its bore.
@@ -327,7 +368,7 @@ export function addRoads(
       // A graded piece: the deck on its straight grade, sampled every 10 m (2.5 m in a tunnel), never cut to the terrain's cells.
       const laid = deckProfile(points, deckHeight, deckStep);
       deck = laid;
-      roadHeight = (x, z) => profileY(laid, x, z);
+      lay = flat => layOnDeck(flat, laid);
       const edges = laid.length > 1 ? framesOf(laid) : null; // mitred like the bore's walkways and the bridge's rails, so bends leave no gap
       for (let i = 0; i + 1 < laid.length; i++) {
         const a = laid[i], b = laid[i + 1];
@@ -361,13 +402,12 @@ export function addRoads(
       }
       if (kind === 'bridge' && laid.length > 1) {
         const total = points.slice(1).reduce((sum, [x, z], i) => sum + Math.hypot(x - points[i][0], z - points[i][1]), 0);
-        const isEnd = (d: number) => { const s = grade.s0 + grade.dir * d; return s < 0.1 || s > grade.L - 0.1; };
-        decks.push({ points: laid, halfWidth, surface: surfaceY, ends: [isEnd(0), isEnd(total)] });
+        decks.push({ points: laid, halfWidth, surface: surfaceY, ends: [isBridgeEnd(grade, 0), isBridgeEnd(grade, total)] });
       }
     } else if (field) {
       for (const [x, z] of points) {
         if (!field.coversIn(x - halfWidth, z - halfWidth, x + halfWidth, z + halfWidth).length) {
-          addLiftedDisc(bucket.fixed, bucket.fixedNormals, field, x, z, halfWidth, surfaceY);
+          addLiftedDisc(bucket, field, x, z, halfWidth, surfaceY);
           continue;
         }
         // A cover bends and steps under the disc: cut it to the ground like the road itself.
@@ -425,23 +465,23 @@ export function addRoads(
       deckTravelled += length;
       const covered = !deck && field && field.coversIn(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz)).length > 0;
       if (style.line && covered) addDashes(flatLines, ax, az, bx, bz, length, travelled);
-      else if (style.line) addDashes(linePositions, ax, az, bx, bz, length, travelled, lineHeight);
+      else if (style.line) addDashes(linePositions, ax, az, bx, bz, length, travelled, lineHeight, deck ? undefined : bentLines);
       travelled += length;
     }
 
-    if (road.properties.name && travelled > 0) labels.add(road.properties.name, points, travelled, style.width, roadHeight);
+    if (road.properties.name && travelled > 0) labels.add(road.properties.name, points, travelled, style.width, lay);
   }
 
   const meshes: THREE.Mesh[] = [];
   // Each (layer, color) pair has a fixed height, so overlapping road surfaces don't flicker and tiles line up.
-  for (const { layer, color, positions, fixed, fixedNormals } of buckets.values()) {
+  for (const { layer, color, positions, discs, fixed, fixedNormals } of buckets.values()) {
     const offset = roadSurfaceY({ layer, color });
     let surface: THREE.Mesh;
     if (field) {
-      const laid = drapeTriangles(positions, field, offset);
+      const laid = drapeTriangles(positions, field, offset), joints = drapePolygons(discs, field, offset);
       const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute([...laid.position, ...fixed], 3));
-      geometry.setAttribute('normal', new THREE.Float32BufferAttribute([...laid.normal, ...fixedNormals], 3));
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute([...laid.position, ...joints.position, ...fixed], 3));
+      geometry.setAttribute('normal', new THREE.Float32BufferAttribute([...laid.normal, ...joints.normal, ...fixedNormals], 3));
       surface = new THREE.Mesh(geometry, kit.roads.surface(color)); // heights are in the positions
     } else {
       surface = flatMesh(positions, kit.roads.surface(color));
@@ -464,6 +504,7 @@ export function addRoads(
   }
 
   if (field && flatLines.length) for (const v of drapeTriangles(flatLines, field, ROAD_LINE_Y).position) linePositions.push(v);
+  if (field && bentLines.length) for (const v of drapePolygons(bentLines, field, ROAD_LINE_Y, false).position) linePositions.push(v);
   if (linePositions.length) {
     const centerLines = flatMesh(linePositions, kit.roads.line);
     if (!field) centerLines.position.y = ROAD_LINE_Y; // draped lines carry their heights

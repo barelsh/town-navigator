@@ -136,6 +136,7 @@ export function createTileManager(
   const lookup = new Map(index.tiles.map(t => [keyOf(t), t]));
   const entries = new Map<string, Entry>(); // in flight, ready, loaded or failed
   const ready: Entry[] = [];                // fetched, not built yet
+  const stale = new Set<Entry>();           // built, to be rebuilt under a new neighbour's tunnel cover
   let queue: TileEntry[] = [];
   let inFlight = 0;
   let appearance = initialAppearance;
@@ -164,12 +165,13 @@ export function createTileManager(
     setHeights(on) {
       if (!manager.hasHeights) return;
       kit.ground.setEnabled(on);
+      stale.clear(); // every tile is rebuilt here
       for (const entry of entries.values()) {
         if (!entry.chunk || !entry.source) continue;
         removeChunk(entry);
         addChunk(entry, makeChunk(entry, entry.source));
       }
-      for (const entry of [...entries.values()]) refreshNeighbours(entry);
+      for (const entry of [...entries.values()]) for (const other of overhung(entry)) rebuild(other);
       changed();
     },
     updateLabels(heading) {
@@ -243,7 +245,8 @@ export function createTileManager(
 
   // --- building and dropping
 
-  function build(entry: Entry): void {
+  /** `now`: rebuilds the neighbours in this call too, instead of one per frame. */
+  function build(entry: Entry, now: boolean): void {
     const at = ready.indexOf(entry);
     if (at >= 0) ready.splice(at, 1);
     if (entries.get(entry.key) !== entry || !entry.tile) return;
@@ -251,22 +254,29 @@ export function createTileManager(
     entry.tile = undefined;
     addChunk(entry, makeChunk(entry, entry.source));
     entry.status = 'loaded';
-    refreshNeighbours(entry);
+    for (const other of overhung(entry)) if (now) rebuild(other); else stale.add(other);
     changed();
   }
 
-  /** Rebuilds the loaded tiles that a chunk's tunnel covers overhang: they were laid on the ground without them. */
-  function refreshNeighbours(entry: Entry): void {
-    const { bores } = entry.chunk ?? { bores: [] };
-    if (!bores.length) return;
+  /** Lays a loaded tile again, on the ground as it is now. */
+  function rebuild(entry: Entry): void {
+    stale.delete(entry);
+    if (!entry.source || !entry.chunk) return;
+    removeChunk(entry);
+    addChunk(entry, makeChunk(entry, entry.source));
+  }
+
+  /** The loaded tiles that a chunk's tunnel covers overhang: they were laid on the ground without them. */
+  function overhung(entry: Entry): Entry[] {
+    const { bores } = entry.chunk ?? { bores: [] }, found: Entry[] = [];
+    if (!bores.length) return found;
     for (const other of around(entry)) {
       if (other === entry || !other.source) continue;
       const minX = other.tx * size, maxZ = -other.ty * size;
       const under = bores.some(({ bbox }) => bbox[0] <= minX + size && bbox[2] >= minX && bbox[1] <= maxZ && bbox[3] >= maxZ - size);
-      if (!under) continue;
-      removeChunk(other);
-      addChunk(other, makeChunk(other, other.source));
+      if (under) found.push(other);
     }
+    return found;
   }
 
   function makeChunk(entry: Entry, tile: TownTile): TownChunk {
@@ -296,6 +306,7 @@ export function createTileManager(
 
   function drop(entry: Entry): void {
     entries.delete(entry.key);
+    stale.delete(entry);
     const at = ready.indexOf(entry);
     if (at >= 0) ready.splice(at, 1);
     entry.controller.abort();
@@ -335,7 +346,11 @@ export function createTileManager(
     const order = (e: Entry) => ring(e, car!) * 1e9 + distanceToCar(e);
     let best: Entry | null = null;
     for (const entry of ready) if (!best || order(entry) < order(best)) best = entry;
-    if (best) build(best);
+    if (best) build(best, false);
+    else if (stale.size) {
+      rebuild([...stale].reduce((a, b) => (order(b) < order(a) ? b : a)));
+      changed();
+    }
   }
 
   async function ensureLoaded(point: XZ): Promise<void> {
@@ -353,7 +368,7 @@ export function createTileManager(
       if (entry.status !== 'loaded') waiting.push(entry);
     }
     await Promise.all(waiting.map(entry => entry.fetched));
-    for (const entry of waiting) build(entry);
+    for (const entry of waiting) build(entry, true);
   }
 
   // --- nearby data

@@ -52,14 +52,25 @@ export interface Progress {
 
 export const WINDOW_BACK = 2, WINDOW_AHEAD = 60; // segments searched around the last one
 
-/** Windowed projection onto the route, from segment `from`: 2 back and 60 ahead, so it never jumps to a far part of the route. */
-export function project(r: WorldRoute, x: number, z: number, from: number): Progress {
+const AGAINST = 2; // m: how much farther off a segment square to the car's heading counts, and twice this one against it
+
+/**
+ * Windowed projection onto the route, from segment `from`: 2 back and 60 ahead, so it never jumps to a far part of the route.
+ * With the car's `heading`, segments that run its way are preferred: a route that comes back along the same road (after a
+ * U-turn) has two stretches in one place, and the car's place on it would flip between them.
+ */
+export function project(r: WorldRoute, x: number, z: number, from: number, heading?: number): Progress {
   let best: Progress = { index: from, along: r.cum[Math.min(from, r.cum.length - 1)], offset: Infinity, heading: 0 };
+  let bestCost = Infinity;
   for (let i = Math.max(0, from - WINDOW_BACK); i < Math.min(r.points.length - 1, from + WINDOW_AHEAD); i++) {
     const a = r.points[i], b = r.points[i + 1], dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
     const t = l2 ? Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / l2)) : 0;
     const d = Math.hypot(x - (a.x + dx * t), z - (a.z + dz * t));
-    if (d < best.offset) best = { index: i, along: r.cum[i] + t * Math.sqrt(l2), offset: d, heading: Math.atan2(dx, dz) };
+    const way = Math.atan2(dx, dz), cost = d + (heading === undefined ? 0 : AGAINST * (1 - Math.cos(way - heading)));
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { index: i, along: r.cum[i] + t * Math.sqrt(l2), offset: d, heading: way };
+    }
   }
   return best;
 }

@@ -13,6 +13,7 @@ export const OFF_ROUTE_S = 2;      // ... for this long is off route
 export const WRONG_WAY_S = 3;      // s driving against the route
 export const WRONG_WAY = (120 * Math.PI) / 180;
 export const REROUTE_GAP_S = 3;    // s between reroutes, and before retrying a failed one
+export const REROUTE_QUIET_S = 0.6; // s a reroute runs before the card says so: a new route usually comes sooner, and the card would blink
 export const ARRIVE_M = 20;        // m from the destination
 export const ARRIVE_END_M = 15;    // m before the route's end
 export const ARRIVED_S = 4;        // s the arrival shows
@@ -208,7 +209,7 @@ export function createNavigation({ requestRoute, pose, onEvent }: NavigationOpti
       while (samples.length && samples[0].t < clock - SPEED_WINDOW_S) samples.shift();
       topSpeed = limit;
 
-      progress = project(route, p.x, p.z, progress.index);
+      progress = project(route, p.x, p.z, progress.index, p.heading);
       const end = route.destination;
       if (Math.hypot(p.x - end.x, p.z - end.z) < ARRIVE_M || progress.along >= route.distance - ARRIVE_END_M) {
         onEvent?.('nav.arrive', { name: destination!.name });
@@ -227,7 +228,8 @@ export function createNavigation({ requestRoute, pose, onEvent }: NavigationOpti
     },
 
     view() {
-      switch (state) {
+      const quiet = state === 'rerouting' && route !== null && clock - lastReroute < REROUTE_QUIET_S;
+      if (!quiet) switch (state) {
         case 'idle': return { kind: 'hidden' };
         case 'routing': return { kind: 'message', glyph: '⟳', text: message, error: false };
         case 'rerouting': return { kind: 'message', glyph: '⟳', text: 'Rerouting…', error: false };

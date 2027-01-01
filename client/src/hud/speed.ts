@@ -14,10 +14,12 @@ export function createSpeedDisplay(): SpeedDisplay {
   const limit = document.getElementById('limit')!;
   const cell = document.getElementById('road-pill')!;
   const steering = document.getElementById('steering')!;
+  let shown = '';
 
   return {
     update(speed) {
-      element.textContent = String(Math.round(Math.abs(speed) * METERS_PER_SECOND_TO_KMH));
+      const text = String(Math.round(Math.abs(speed) * METERS_PER_SECOND_TO_KMH));
+      if (text !== shown) element.textContent = shown = text; // called every frame: write only on change
     },
     setLimit(kmh) {
       limit.textContent = String(kmh);

@@ -57,7 +57,8 @@ function planeOf([a, b, c]: RampFace): { y0: number; gx: number; gz: number } {
 export interface Cover {
   bbox: [minX: number, minZ: number, maxX: number, maxZ: number];
   portals: Portal[];
-  /** The cover's height at a point, -Infinity where it has none. On a portal line, `side` is a point on the side that is asked for. */
+  /** The cover's height at a point, -Infinity where it has none. On a portal line, `side` is a point on the side that is asked for:
+   *  only which side of each portal's line it is on may matter, since heights are kept by that. */
   at(x: number, z: number, side?: { x: number; z: number }): number;
   /** The ramps' surface. It replaces the ground, and any other tunnel's earth, where it lies. */
   ramps: RampFace[];
@@ -123,6 +124,8 @@ export interface HeightField {
    * mesh's own vertex normals give on screen. (0, 1, 0) when off or where no tile is loaded.
    */
   normalAt(x: number, z: number, out: NormalOut, side?: { x: number; z: number }): NormalOut;
+  /** Frees the normals kept while a tile was built: driving asks for heights only. */
+  trim(): void;
 }
 
 /** Posts as meters above the datum. Shared posts come out identical in both tiles: (base*100 + cm) / 100. */
@@ -130,6 +133,35 @@ export function decodeHeights({ base, cm }: TileHeights, datum: number): Float32
   const bytes = Uint8Array.from(atob(cm), c => c.charCodeAt(0));
   const raw = new Int16Array(bytes.buffer); // little-endian, as every browser runs
   return Float32Array.from(raw, v => (base * 100 + v) / 100 - datum);
+}
+
+/** A 2.5 m cell under covers: the covers heightAt looks at there and the size of the mesh's cells in it. */
+interface CoverCell {
+  near: Cover[];
+  size: number;
+  /** The ground at the cell's corners and, 1.25 m apart, between them, once asked for (NaN until then), by `viewOf` the point asked from. */
+  tops: Map<number, Float64Array>;
+}
+
+/** A point under covers, with its normals by `viewOf` the point asked from. */
+interface CoverPost { near: Cover[]; normals: Map<number, NormalOut> }
+
+/** What a height depends on besides its point: the side of each portal's line `from` is on, and the fills that hold there. -1: too many to tell apart. */
+function viewOf(near: Cover[], from: { x: number; z: number }, held: Cover[]): number {
+  let view = 0, bits = 0;
+  for (const cover of near) {
+    for (const p of cover.portals) view |= (from.x - p.x) * p.dx + (from.z - p.z) * p.dz < 0 ? 1 << bits++ : (bits++, 0);
+    if (held.length) view |= held.includes(cover) ? 1 << bits++ : (bits++, 0);
+  }
+  return bits > 30 ? -1 : view * 2 + (held.length ? 1 : 0);
+}
+
+/** The height in a cell split south-west to north-east, at (u, v) in it, from the heights p(a, b) at its corners. */
+function onSplit(u: number, v: number, p: (a: number, b: number) => number): number {
+  const sw = p(0, 0), ne = p(1, 1);
+  if (u >= v) { const se = p(1, 0); return sw + u * (se - sw) + v * (ne - se); }
+  const nw = p(0, 1);
+  return sw + v * (nw - sw) + u * (ne - nw);
 }
 
 /** `datum` is the town's lowest ground in meters above sea level; it becomes y = 0. `size` is the tile size in meters. */
@@ -140,15 +172,22 @@ export function createHeightField(datum: number, size: number): HeightField {
   const works = new Map<string, { cover: Cover; uses: number }>(); // by id
   let covers: Cover[] = []; // of all tiles
   let index = new Map<number, Cover[]>(); // 10 m cell -> the covers that touch it, filled as cells are asked for
+  let cells = new Map<number, CoverCell>(); // the same for the 2.5 m cells heightAt reads, with the heights it worked out there
+  let coverPosts = new Map<number, Map<number, CoverPost>>(); // and for single points, by x and z, with their normals
   let enabled = false;
 
   /** The posts and the fractional post position of a point. A point in a tile that isn't loaded is read from a loaded
    *  neighbour's ring (10 m around its tile), which holds the very same values: a road or river that overhangs a tile's
    *  border by its half width is draped right even before the next tile arrives. */
   let h: Float32Array | undefined, fx = 0, fy = 0;
+  let lastPosts: Float32Array | undefined, lastTx = 0, lastTy = 0; // the tile the last point was in: the next one usually is too
   function locate(x: number, north: number): boolean {
     const tx = Math.floor(x / size), ty = Math.floor(north / size);
-    h = tiles.get(`${tx},${ty}`);
+    if (!lastPosts || tx !== lastTx || ty !== lastTy) {
+      lastPosts = tiles.get(`${tx},${ty}`);
+      lastTx = tx; lastTy = ty;
+    }
+    h = lastPosts;
     if (h) {
       fx = (x - tx * size) / STEP + RING;
       fy = (north - ty * size) / STEP + RING;
@@ -206,6 +245,25 @@ export function createHeightField(datum: number, size: number): HeightField {
   const holdersAt = (x: number, z: number, near: Cover[]) =>
     near.some(c => c.cut) ? near.filter(c => c.holds?.some(piece => inPiece(piece, x, z))) : [];
 
+  /** Forgets everything worked out from the covers and the posts. */
+  function forget(): void {
+    index = new Map();
+    cells = new Map();
+    coverPosts = new Map();
+    lastPosts = undefined;
+  }
+
+  /** The 2.5 m cell whose south-west corner is (x0, n0). Roads, surfaces and the terrain ask for the same ones over and over. */
+  function cellAt(x0: number, n0: number): CoverCell {
+    const key = (x0 / COVER_CELL + 0x8000) * 0x10000 + (n0 / COVER_CELL + 0x8000);
+    let cell = cells.get(key);
+    if (!cell) {
+      const near = coversIn(x0, -n0 - COVER_CELL, x0 + COVER_CELL, -n0);
+      cells.set(key, cell = { near, size: near.some(c => c.fine) ? FINE_CELL : COVER_CELL, tops: new Map() });
+    }
+    return cell;
+  }
+
   function changeCovers(key: string, next: Cover[]): void {
     if (next.length) coversOf.set(key, next); else coversOf.delete(key);
     collect();
@@ -213,7 +271,7 @@ export function createHeightField(datum: number, size: number): HeightField {
 
   function collect(): void {
     covers = [...[...coversOf.values()].flat(), ...[...works.values()].map(w => w.cover)];
-    index = new Map();
+    forget();
   }
 
   function setEarthworks(tx: number, ty: number, list: Earthwork[]): void {
@@ -254,9 +312,10 @@ export function createHeightField(datum: number, size: number): HeightField {
   return {
     datum,
     get enabled() { return enabled; },
-    setEnabled(on) { enabled = on; },
+    setEnabled(on) { enabled = on; forget(); },
     add(tx, ty, heights) {
       tiles.set(`${tx},${ty}`, decodeHeights(heights, datum));
+      forget();
     },
     posts: (tx, ty) => tiles.get(`${tx},${ty}`),
     remove(tx, ty) {
@@ -265,6 +324,7 @@ export function createHeightField(datum: number, size: number): HeightField {
       setEarthworks(tx, ty, []);
     },
     setCovers(tx, ty, next) { changeCovers(`${tx},${ty}`, next); },
+    trim() { coverPosts = new Map(); },
     setEarthworks,
     coversIn,
     groundAt,
@@ -272,25 +332,37 @@ export function createHeightField(datum: number, size: number): HeightField {
       if (!enabled || !covers.length) return groundAt(x, z);
       const north = -z;
       let x0 = Math.floor(x / COVER_CELL) * COVER_CELL, n0 = Math.floor(north / COVER_CELL) * COVER_CELL;
-      const near = coversIn(x0, -n0 - COVER_CELL, x0 + COVER_CELL, -n0);
+      const { near, size: cell, tops } = cellAt(x0, n0);
       if (!near.length) return groundAt(x, z);
       // On the mesh's own triangle: a 2.5 m cell split south-west to north-east, its corners read from one side of a portal.
       const from = side ?? ownSide(x, z, near);
       const ramp = rampAt(from.x, from.z, near);
       if (ramp) { const { y0, gx, gz } = planeOf(ramp); return y0 + gx * x + gz * z; }
-      const cell = near.some(c => c.fine) ? FINE_CELL : COVER_CELL;
+      const cx = x0, cn = n0;
       if (cell !== COVER_CELL) { x0 = Math.floor(x / cell) * cell; n0 = Math.floor(north / cell) * cell; }
       const held = holdersAt(from.x, from.z, near);
       const u = (x - x0) / cell, v = (north - n0) / cell;
-      const p = (a: number, b: number) => topAt(x0 + a * cell, -(n0 + b * cell), near, from, held);
-      const sw = p(0, 0), ne = p(1, 1);
-      if (u >= v) { const se = p(1, 0); return sw + u * (se - sw) + v * (ne - se); }
-      const nw = p(0, 1);
-      return sw + v * (nw - sw) + u * (ne - nw);
+      const view = viewOf(near, from, held);
+      if (view < 0) return onSplit(u, v, (a, b) => topAt(x0 + a * cell, -(n0 + b * cell), near, from, held));
+      let known = tops.get(view);
+      if (!known) tops.set(view, known = new Float64Array(9).fill(NaN));
+      const heights = known;
+      return onSplit(u, v, (a, b) => { // each corner is worked out once per view
+        const px = x0 + a * cell, pn = n0 + b * cell, k = (px - cx) / FINE_CELL + 3 * (pn - cn) / FINE_CELL;
+        const height = heights[k];
+        return height === height ? height : (heights[k] = topAt(px, -pn, near, from, held)); // NaN: not worked out yet
+      });
     },
     normalAt(x, z, out, side) {
-      const near = covers.length ? coversIn(x - 0.5, z - 0.5, x + 0.5, z + 0.5) : [];
-      if (near.length) {
+      let post: CoverPost | undefined, view = -1;
+      if (covers.length) { // every piece that meets at a point asks for it: it keeps what was worked out
+        let column = coverPosts.get(x);
+        if (!column) coverPosts.set(x, column = new Map());
+        post = column.get(z);
+        if (!post) column.set(z, post = { near: coversIn(x - 0.5, z - 0.5, x + 0.5, z + 0.5), normals: new Map() });
+      }
+      if (post?.near.length) {
+        const { near } = post;
         const from = side ?? ownSide(x, z, near);
         const ramp = rampAt(from.x, from.z, near);
         if (ramp) {
@@ -299,11 +371,15 @@ export function createHeightField(datum: number, size: number): HeightField {
           return out;
         }
         const held = holdersAt(from.x, from.z, near);
+        view = viewOf(near, from, held);
+        const known = view < 0 ? undefined : post.normals.get(view);
+        if (known) { out.x = known.x; out.y = known.y; out.z = known.z; return out; }
         if (Math.abs(topAt(x, z, near, from, held) - groundAt(x, z)) > 1e-6) {
           const dx = topAt(x + 0.5, z, near, from, held) - topAt(x - 0.5, z, near, from, held);
           const dz = topAt(x, z + 0.5, near, from, held) - topAt(x, z - 0.5, near, from, held);
           const length = Math.hypot(dx, 1, dz);
           out.x = -dx / length; out.y = 1 / length; out.z = -dz / length;
+          if (view >= 0) post.normals.set(view, { x: out.x, y: out.y, z: out.z });
           return out;
         }
       }
@@ -322,6 +398,7 @@ export function createHeightField(datum: number, size: number): HeightField {
       else { add(0, 0, 1 - v); add(0, 1, v - u); add(1, 1, u); }
       const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
       out.x = nx / length; out.y = ny / length; out.z = nz / length;
+      if (view >= 0) post!.normals.set(view, { x: out.x, y: out.y, z: out.z });
       return out;
     },
   };

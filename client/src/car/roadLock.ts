@@ -11,7 +11,7 @@
 
 import { nodeKey, type RoadGraph, type Zone, type ZoneExit } from '../town/roadGraph.ts';
 import type { StreetSegment } from '../town/roads.ts';
-import { laneOffset, LANE_OFFSET, pursue, routeHeading, routeSpeed, routeThrough, type LanePoint, type RouteStart, type Vec2 } from './turnRoute.ts';
+import { bendRadius, KINK_ACCEL, laneOffset, LANE_OFFSET, pursue, ROUTE_SPEED_MAX, ROUTE_SPEED_MIN, routeHeading, routeSpeed, routeThrough, type LanePoint, type RouteStart, type Vec2 } from './turnRoute.ts';
 
 export { LANE_OFFSET };
 export type { LanePoint };
@@ -127,6 +127,8 @@ const TURN_AROUND_LOOK = 1.3; // m ahead on the route that a U-turn aims at
 const LOOK_MIN = 3, LOOK_MAX = 5.5, LOOK_PER_MPS = 0.4; // m: how far ahead on the route auto-steer aims, by speed
 const SNAP_TIE = 1;                  // m: roads this close to the nearest count as equally near, the better aligned wins
 const MAX_HOPS = 64;                 // segments crossed in one frame
+export const CORNER_REACH = 4;       // m before and after a corner in the road over which the car rounds it
+const CORNER_DONE = 0.2;             // rad: a corner's speed is kept until the car faces along the next stretch within this
 
 /** The segment the car is on, with its own copy of the geometry so a rebuilt graph can't invalidate it. */
 interface Track {
@@ -161,14 +163,10 @@ function isTrack(s: StreetSegment, track: Track): boolean {
   return same || flipped;
 }
 
-/** The center line point at `t`, moved `lateral` meters to the right of a car facing `heading`. */
-function placed(track: Track, heading: number, lateral: number): Pose {
+/** A point on the road, moved `lateral` meters to the right of a car facing `heading`. */
+function placed(road: Vec2, heading: number, lateral: number): Pose {
   // Facing (sin h, cos h) in x, z with z south, the right-hand side is (-cos h, sin h).
-  return {
-    x: track.ax + track.ux * track.t - Math.cos(heading) * lateral,
-    z: track.az + track.uz * track.t + Math.sin(heading) * lateral,
-    heading,
-  };
+  return { x: road.x - Math.cos(heading) * lateral, z: road.z + Math.sin(heading) * lateral, heading };
 }
 
 interface Projection { segment: StreetSegment; t: number; distance: number }
@@ -256,6 +254,27 @@ function distanceToEdge(walked: number[], zone: Zone): number {
 }
 const WALKED = 5; // numbers per stretch of walked road
 
+/**
+ * The speed for the sharp corners along the walked road that a car going `speed` has to brake for by now, or undefined.
+ * Bends that can be taken at 50 km/h or more don't count, so a main road is driven at the speed limit.
+ */
+function cornerSpeed(walked: number[], speed: number): number | undefined {
+  let slowest: number | undefined, along = 0;
+  for (let i = 0; i + WALKED < walked.length; i += WALKED) {
+    const x = walked[i + 2], z = walked[i + 3], j = i + WALKED;
+    const before = Math.hypot(x - walked[i], z - walked[i + 1]), after = Math.hypot(walked[j + 2] - x, walked[j + 3] - z);
+    along += before;
+    if (before === 0 || after === 0) continue;
+    // The corner measured on even legs, as if both stretches were at least that long.
+    const ux = (x - walked[i]) / before, uz = (z - walked[i + 1]) / before, vx = (walked[j + 2] - x) / after, vz = (walked[j + 3] - z) / after;
+    const radius = bendRadius({ x: x - ux * CORNER_REACH, z: z - uz * CORNER_REACH }, { x, z }, { x: x + vx * CORNER_REACH, z: z + vz * CORNER_REACH });
+    const safe = Math.max(ROUTE_SPEED_MIN, Math.sqrt(KINK_ACCEL * radius));
+    if (safe >= ROUTE_SPEED_MAX || along - CORNER_REACH > brakingDistance(speed, safe) + CAP_MARGIN) continue;
+    slowest = Math.min(slowest ?? Infinity, safe);
+  }
+  return slowest;
+}
+
 /** The lane point `distance` meters along the walked road: the car's lane, to the right of the center line. */
 function laneAlong(walked: number[], distance: number): LanePoint {
   let along = 0;
@@ -272,12 +291,18 @@ function laneAlong(walked: number[], distance: number): LanePoint {
   return { x: 0, z: 0, heading: 0 };
 }
 
-export interface Target { exit: ZoneExit; turn: number; byIntent: boolean }
+/** `aside`: not the way straight on, so it gets the arrow: a turn, or a fork's other branch (a slip road leaves at only a few degrees). */
+export interface Target { exit: ZoneExit; turn: number; byIntent: boolean; aside: boolean }
+
+/** Where the exit leaves the zone, as an angle from the approach, positive to the left: which of two exits is further that way. */
+const bearingOf = (zone: Zone, exit: ZoneExit, approach: number) =>
+  wrap(Math.atan2(exit.edgePoint!.x - zone.x, exit.edgePoint!.z - zone.z) - approach);
 
 /**
  * The exit to take through `zone` for a car coming in along `approach`. The turn is measured from the approach, positive
  * to the left (the way heading grows). With a turn asked for: the exit on that side between 30 and 150 degrees closest
- * to 90. Otherwise the straightest exit within 45 degrees, or failing that the smallest turn. One-way-in exits never count.
+ * to 90, or, where the road forks, the branch furthest to that side of the one straight on, however small the angle.
+ * Otherwise the straightest exit within 45 degrees, or failing that the smallest turn. One-way-in exits never count.
  * A dead end has a target only with a turn asked for: the road back, a U-turn.
  */
 export function pickTarget(zone: Zone, approach: number, intent: Side | null): Target | null {
@@ -286,18 +311,23 @@ export function pickTarget(zone: Zone, approach: number, intent: Side | null): T
     if (exit.flow !== 'in' && exit.segment !== undefined && exit.edgePoint) legal.push({ exit, turn: wrap(exit.heading - approach) });
   }
   // A dead end has one way out, back the way the car came, and the car turns around only when asked to (either key).
-  if (zone.kind === 'dead_end') return intent && legal.length ? { ...legal[0], byIntent: true } : null;
+  if (zone.kind === 'dead_end') return intent && legal.length ? { ...legal[0], byIntent: true, aside: true } : null;
   const closest = (list: typeof legal, cost: (turn: number) => number) =>
     list.reduce<{ exit: ZoneExit; turn: number } | null>((best, c) => (!best || cost(c.turn) < cost(best.turn) ? c : best), null);
   if (intent) {
     const sign = intent === 'left' ? 1 : -1;
     const side = legal.filter(({ turn }) => sign * turn >= TURN_MIN && sign * turn <= SIDE_MAX);
     const pick = closest(side, turn => Math.abs(Math.abs(turn) - Math.PI / 2));
-    if (pick) return { ...pick, byIntent: true };
+    if (pick) return { ...pick, byIntent: true, aside: true };
   }
   const straight = legal.filter(({ turn }) => Math.abs(turn) <= STRAIGHT_MAX);
   const pick = closest(straight.length ? straight : legal, turn => Math.abs(turn));
-  return pick && { ...pick, byIntent: false };
+  if (intent && pick && straight.length > 1) {
+    const sign = intent === 'left' ? 1 : -1, bearing = (c: { exit: ZoneExit }) => sign * bearingOf(zone, c.exit, approach);
+    const branch = straight.reduce((best, c) => (bearing(c) > bearing(best) ? c : best), pick);
+    if (branch !== pick) return { ...branch, byIntent: true, aside: true };
+  }
+  return pick && { ...pick, byIntent: false, aside: Math.abs(pick.turn) > TURN_MIN };
 }
 
 /** Meters before the zone's edge at which a car going `speed` has to start braking to reach the turn speed there. */
@@ -306,6 +336,9 @@ export const brakingDistance = (speed: number, cap: number) => Math.max(0, (spee
 /** The speed through a route: a crawl for a U-turn at a dead end, otherwise what its tightest bend allows (turnRoute.ts). */
 const speedOf = (z: Zone, route: Vec2[]) => (z.kind === 'dead_end' ? TURN_AROUND_CAP : routeSpeed(route));
 
+/** The speed to slow to for the target, or undefined: straight on, and a fork's branch that is wide open, are taken at speed. */
+const capOf = (target: Target | null, speed: number) =>
+  (target?.aside && (Math.abs(target.turn) > TURN_MIN || speed < ROUTE_SPEED_MAX) ? speed : undefined);
 
 // Zones by the nodes of their members, per graph, to tell quickly whether a road runs into one.
 const zoneNodeCache = new WeakMap<RoadGraph, Map<number, Zone>>();
@@ -347,6 +380,8 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
   let handback = 0;                    // free: seconds until auto-steer takes over again after the player lets go
   let gapCap = false;                  // locked: the next zone is close behind the one just left, so the turn speed stays
   let cap: number | undefined;
+  let walkedAhead: number[] = [];      // the road zoneAhead last walked, from the car on
+  let corner: number | undefined;      // locked: the speed for the corner the car is coming to or is in
   let zoneCap = Infinity;              // free: the speed the route through the zone allows
   let lastPose: Pose = { x: 0, z: 0, heading: 0 };
   const arrowView: TurnArrow = { version: 0, path: [], heading: 0 };
@@ -404,7 +439,7 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
     lastZone = null;
     plan = null;
     gapCap = false;
-    cap = undefined;
+    cap = corner = undefined;
     offX = offZ = 0;
     ease = EASE;
     const hit = nearestRoad(graph.segments, pose);
@@ -418,17 +453,18 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
     // A one-way road only has one way to face.
     const dir: 1 | -1 = segment.oneway !== 0 ? segment.oneway : along >= 0 ? 1 : -1;
     track = trackOf(segment, dir, t);
-    heading = facingOf(track);
+    const road = onRoad(graph);
+    heading = road.heading;
     lateral = laneOf(track);
-    return placed(track, heading, lateral);
+    return placed(road, heading, lateral);
   }
 
   /** Locks onto `next` without a jump: the car's pose becomes an offset from the track that eases away. */
-  function lockOnto(next: Track, pose: Pose, easeBase: number): void {
+  function lockOnto(next: Track, pose: Pose, easeBase: number, graph: RoadGraph): void {
     track = next;
     heading = pose.heading;
     lateral = laneOf(next);
-    const target = placed(next, heading, lateral);
+    const target = placed(onRoad(graph), heading, lateral);
     offX = pose.x - target.x;
     offZ = pose.z - target.z;
     ease = easeBase + Math.hypot(offX, offZ) * SNAP_EASE_PER_M;
@@ -485,6 +521,45 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
     return true;
   }
 
+  /** The road's center line `reach` meters in front of the car (or behind it), and how far that is: less at a zone or the road's end. */
+  function centerAt(graph: RoadGraph, reach: number, behind: boolean): Vec2 & { reached: number } {
+    const nodes = zoneNodes(graph);
+    let current = track!, t = current.t, left = reach;
+    for (let hop = 0; hop < MAX_HOPS; hop++) {
+      const toB = current.dir * (behind ? -1 : 1) > 0;
+      const room = toB ? current.length - t : t;
+      if (left <= room) {
+        t += toB ? left : -left;
+        return { x: current.ax + current.ux * t, z: current.az + current.uz * t, reached: reach };
+      }
+      left -= room;
+      const x = toB ? current.bx : current.ax, z = toB ? current.bz : current.az;
+      const next = nodes.has(nodeKey(x, z)) ? null : choose(graph, current, x, z, toB ? current.ux : -current.ux, toB ? current.uz : -current.uz, behind);
+      if (!next) return { x, z, reached: reach - left };
+      const moveDir = next.end === 0 ? 1 : -1;
+      current = trackOf(next.segment, (behind ? -moveDir : moveDir) as 1 | -1, 0);
+      t = next.end === 0 ? 0 : current.length;
+    }
+    return { x: current.ax + current.ux * t, z: current.az + current.uz * t, reached: reach - left };
+  }
+
+  /**
+   * Where the car is on its road and which way that runs, with the corners rounded: near one, a point pulled inside it and
+   * the direction from a few meters back to a few meters on. Away from corners, exactly the center line.
+   */
+  function onRoad(graph: RoadGraph): LanePoint {
+    const { ax, az, ux, uz, t, length } = track!;
+    const here = { x: ax + ux * t, z: az + uz * t, heading: facingOf(track!) };
+    if (t >= CORNER_REACH && length - t >= CORNER_REACH) return here;
+    let front = centerAt(graph, CORNER_REACH, false), back = centerAt(graph, CORNER_REACH, true);
+    const reach = Math.min(front.reached, back.reached); // the same both ways, so a straight road stays straight
+    if (front.reached > reach) front = centerAt(graph, reach, false);
+    if (back.reached > reach) back = centerAt(graph, reach, true);
+    const dx = front.x - back.x, dz = front.z - back.z;
+    if (Math.hypot(dx, dz) < 0.5) return here; // at a zone or the road's end, or a hairpin
+    return { x: (back.x + 2 * here.x + front.x) / 4, z: (back.z + 2 * here.z + front.z) / 4, heading: Math.atan2(dx, dz) };
+  }
+
   /**
    * The first zone the car's own road runs into, ahead in the direction it is moving, and how far along that road
    * the car is from the zone's edge. That distance, not the straight-line one, decides when the zone catches the car:
@@ -494,7 +569,7 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
     const nodes = zoneNodes(graph);
     let current = track!;
     let x = current.ax + current.ux * current.t, z = current.az + current.uz * current.t; // the car on its road's center line
-    const walked: number[] = []; // x0, z0, x1, z1 and the lane offset of each stretch of road walked
+    const walked: number[] = walkedAhead = []; // x0, z0, x1, z1 and the lane offset of each stretch of road walked
     let travelled = 0;
     for (let hop = 0; hop < MAX_HOPS && travelled < HORIZON; hop++) {
       const toB = current.dir * (reversing ? -1 : 1) > 0;
@@ -550,7 +625,7 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
       const now = legal.findIndex(l => l.exit === target!.exit);
       const next = Math.min(legal.length - 1, Math.max(0, now - sign)); // left is toward the start; no wrap
       if (now < 0 || next === now) return;
-      target = { ...legal[next], byIntent: true };
+      target = { ...legal[next], byIntent: true, aside: Math.abs(legal[next].turn) > TURN_MIN || legal[next].exit !== pickTarget(zone, approach, null)?.exit };
       intentUsed = true;
       manual = false;
       handback = 0;
@@ -612,7 +687,7 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
       intent = null;
       plan = null;
       gapCap = false;
-      cap = undefined;
+      cap = corner = undefined;
       track = null;
       lastZone = null;
       offX = offZ = 0;
@@ -635,13 +710,14 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
       let stopped = false;
       if (speed !== 0 && dt > 0) stopped = advance(graph, track!.dir * speed * dt, reversing);
       const k = 1 - Math.exp(-dt / ease);
-      heading += wrap(facingOf(track!) - heading) * k;
+      const road = onRoad(graph);
+      heading += wrap(road.heading - heading) * k;
       lateral += (laneOf(track!) - lateral) * k;
       offX -= offX * k;
       offZ -= offZ * k;
       ease = Math.max(EASE, ease - dt * EASE_DECAY);
-      const base = placed(track!, heading, lateral);
-      const result = { x: base.x + offX, z: base.z + offZ, heading, speed: stopped ? 0 : speed };
+      const lane = placed(road, heading, lateral);
+      const result = { x: lane.x + offX, z: lane.z + offZ, heading, speed: stopped ? 0 : speed };
 
       // A zone just left can't capture the car again until it is a little way outside it.
       if (lastZone && Math.hypot(result.x - lastZone.x, result.z - lastZone.z) > lastZone.radius + REARM_DISTANCE) lastZone = null;
@@ -656,11 +732,14 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
       planTurn(ahead && !justLeft && !reversing ? ahead : null, graph);
       if (!ahead || reversing) gapCap = false;
       // Slow down for a turn: from the braking distance before the zone's edge, and through a short gap between zones.
-      const turning = plan?.target && Math.abs(plan.target.turn) > TURN_MIN;
-      const turnCap = turning && plan ? plan.cap : undefined;
+      const turnCap = plan ? capOf(plan.target, plan.cap) : undefined;
       cap = gapCap ? (turnCap ?? GAP_SPEED) : undefined; // through a short gap: the next turn's speed, or a gentle one
       if (turnCap !== undefined && ahead && ahead.enter <= brakingDistance(speed, turnCap) + CAP_MARGIN) cap = Math.min(cap ?? Infinity, turnCap);
-      if (plan?.target && plan.route && turning) showArrow(plan.route);
+      // And for a sharp corner in the road itself, until the car is around it.
+      const cornering = reversing ? undefined : cornerSpeed(walkedAhead, speed);
+      if (cornering !== undefined || reversing || Math.abs(wrap(facingOf(track!) - heading)) < CORNER_DONE) corner = cornering;
+      if (corner !== undefined) cap = Math.min(cap ?? Infinity, corner);
+      if (plan?.target?.aside && plan.route) showArrow(plan.route);
       else arrowOn = false;
       if (ahead && !justLeft
         && ahead.enter <= lookahead
@@ -688,8 +767,8 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
         cap = undefined;
         if (target) route = taken?.route ?? replan(graph, ahead.zone, target.exit, result);
         if (taken?.route) zoneCap = taken.cap;
-        cap = target && Math.abs(target.turn) > TURN_MIN ? zoneCap : undefined;
-        if (route && target && Math.abs(target.turn) > TURN_MIN) showArrow(route);
+        cap = capOf(target, zoneCap);
+        if (route && target?.aside) showArrow(route);
         else arrowOn = false;
         emit?.('target', { turn: target?.turn ?? null, byIntent: target ? (target.byIntent ? 1 : 0) : null, intent });
       }
@@ -711,7 +790,7 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
         if (!same) { // gone: snap to the nearest road, easing in
           emit?.('zoneGone', { zoneX: zone.x, zoneZ: zone.z, zoneR: zone.radius });
           const hit = nearestRoad(graph.segments, pose);
-          if (hit) lockOnto(trackOf(hit.segment, Math.sin(pose.heading) * (hit.segment.bx - hit.segment.ax) + Math.cos(pose.heading) * (hit.segment.bz - hit.segment.az) >= 0 ? 1 : -1, hit.t), pose, SNAP_EASE);
+          if (hit) lockOnto(trackOf(hit.segment, Math.sin(pose.heading) * (hit.segment.bx - hit.segment.ax) + Math.cos(pose.heading) * (hit.segment.bz - hit.segment.az) >= 0 ? 1 : -1, hit.t), pose, SNAP_EASE, graph);
           else clearZone();
           return;
         }
@@ -733,14 +812,14 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
         handback -= dt;
         if (handback <= 0) {
           handback = 0;
-          target = candidate ? { exit: candidate, turn: wrap(candidate.heading - approach), byIntent: false } : null;
+          const turn = candidate ? wrap(candidate.heading - approach) : 0;
+          target = candidate && { exit: candidate, turn, byIntent: false, aside: Math.abs(turn) > TURN_MIN };
           route = target ? replan(graph, zone, target.exit, pose) : null;
         }
       }
       const auto = target !== null && !manual && handback <= 0 && speed >= 0;
-      const turning = target !== null && Math.abs(target.turn) > TURN_MIN;
-      cap = turning ? zoneCap : undefined;
-      if (auto && turning && route) showArrow(route);
+      cap = capOf(target, zoneCap);
+      if (auto && target?.aside && route) showArrow(route);
       else arrowOn = false;
 
       // The exit to lock onto: the target if the car heads toward it, else the one closest to the direction of travel.
@@ -759,7 +838,7 @@ export function createRoadLock(options: RoadLockOptions = {}): RoadLock {
       const dir: 1 | -1 = speed >= 0 ? chosen.dir! : (-chosen.dir! as 1 | -1);
       const left = zone, taken = chosen, spent = intentUsed; // lockOnto clears them
       lastZone = { x: left.x, z: left.z, radius: left.radius };
-      lockOnto(trackOf(segment, dir, nearest.t), pose, SNAP_EASE);
+      lockOnto(trackOf(segment, dir, nearest.t), pose, SNAP_EASE, graph);
       if (spent) intent = null;
       // A zone close behind keeps the turn speed through the gap.
       const next = speed >= 0 ? zoneAhead(graph, false) : null;

@@ -59,6 +59,18 @@ test('toWorldRoute flips y to z and bearings to headings (0° north → heading 
   assert.ok(Math.abs(r.maneuvers[0].outHeading - (Math.PI - 1.5 * Math.PI)) < 1e-12); // west
 });
 
+test('project takes the stretch that runs the way the car faces where the route comes back along its own road', () => {
+  const points: [number, number][] = [];
+  for (let x = 0; x <= 300; x += 10) points.push([x, 0]);
+  for (let x = 290; x >= 0; x -= 10) points.push([x, 0]);     // a U-turn at x = 300
+  const r: WorldRoute = toWorldRoute({ ...straightRoute(), points, distance: 600 });
+  for (const wobble of [-1e-7, 0, 1e-7]) {                     // noise that used to pick one or the other
+    assert.ok(Math.abs(project(r, 255 + wobble, 1.75 - wobble, 26, EAST).along - 255) < 1e-3);
+    assert.ok(Math.abs(project(r, 255 + wobble, -1.75 + wobble, 26, -EAST).along - 345) < 1e-3);
+  }
+  assert.equal(project(r, 255, 1.75, 26, EAST).offset, 1.75);  // the offset is still the real distance
+});
+
 test('project moves forward along the route and never jumps to a far parallel segment', () => {
   // 700 m east in 10 m segments, 10 m north, then back west: the way back runs 10 m north of the way out.
   const points: [number, number][] = [];
@@ -136,6 +148,8 @@ test('off route after 2 s beyond 20 m; not while reversing or stopped', async ()
   assert.equal(nav.state, 'rerouting');
   assert.equal(server.calls.length, 2);
   assert.deepEqual(server.calls[1].body.from, { x: 300, y: -30, bearing: 90 });
+  assert.equal(nav.view().kind, 'turn');                       // a quick answer never blinks the card
+  drive(300, { z: 30, speed: 10, seconds: 0.7 });
   assert.deepEqual(nav.view(), { kind: 'message', glyph: '⟳', text: 'Rerouting…', error: false });
   assert.ok(nav.route);                                        // the old route stays until the new one arrives
 });

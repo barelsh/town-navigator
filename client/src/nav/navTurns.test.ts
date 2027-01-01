@@ -149,6 +149,19 @@ test('the on-route zone builds a rim along the given path instead of the full bl
   assert.ok(ridden.indices.every(i => i < ridden.along.length));
 });
 
+test('the overlay counts meters along the route, so what the car has passed can be hidden', () => {
+  // The line: every point's `along` is its distance from the route's start, wherever the line itself was cut from.
+  const coords: [number, number][] = [[0, 0], [400, 0], [1000, 0]];
+  const route = routeOf([], coords, [{ start: 0, highway: 'residential', oneway: false }]);
+  for (const line of lineSpans(route, 100, 500, [{ x: 300, z: 0, radius: 10 }])) for (const p of line) assert.ok(Math.abs(p.along - p.x) < 1e-6);
+  // The arrows: from where the route enters the zone to where it leaves it, and the tail and head beyond.
+  const turns = upcomingTurns(graph, routeOf(ALL), 0);
+  const [first] = turns, arrays = turnArrays([first], null, 0.2);
+  assert.ok(first.enterAlong < first.leaveAlong);
+  assert.ok(Math.abs(Math.min(...arrays.along) - first.enterAlong) < 1e-6);
+  assert.ok(Math.max(...arrays.along) >= first.leaveAlong - 1e-6);
+});
+
 test('lineSpans starts at along, ends 500 m on, is cut at arrowed zones and offset into the lane', () => {
   // A straight two-way residential road east (lane: half of 3.25 m right of the center line, south in world z).
   const coords: [number, number][] = [[0, 0], [400, 0], [1000, 0]];

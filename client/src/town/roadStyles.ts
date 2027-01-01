@@ -87,7 +87,7 @@ export const BRIDGE_SIDE_COLOR = 0x8a8f96;
 
 /** A bridge or tunnel's grade, stamped by the tiler as `@grade` (data/scripts/grade.js). */
 export interface Grade {
-  /** Ground height above sea level at the chain's first and last point, meters. */
+  /** The deck's height above sea level at the chain's first and last point, meters: the ground there, or a joint's height. */
   h0: number;
   h1: number;
   /** The chain's length. */
@@ -96,6 +96,8 @@ export interface Grade {
   s0: number;
   /** +1 when the piece's coordinates run with the chain, -1 against it. */
   dir: 1 | -1;
+  /** Where other bridges join it: distance along the chain and the deck's height, in order. */
+  joints: [s: number, h: number][];
 }
 
 /** 'bridge' or 'tunnel' for a way's tags, or null. Any value but "no" counts, a bridge first. A passage through a
@@ -111,14 +113,26 @@ export function gradeKindOf(tags: TownProperties): 'bridge' | 'tunnel' | null {
 export function gradeOf(tags: TownProperties): Grade | null {
   const value = (tags as Record<string, unknown>)['@grade'];
   if (typeof value !== 'string') return null;
-  const [h0, h1, L, s0, dir] = value.trim().split(/\s+/).map(Number);
-  return [h0, h1, L, s0].every(Number.isFinite) && (dir === 1 || dir === -1) && L > 0 ? { h0, h1, L, s0, dir } : null;
+  const [h0, h1, L, s0, dir, ...rest] = value.trim().split(/\s+/).map(Number);
+  if (![h0, h1, L, s0, ...rest].every(Number.isFinite) || (dir !== 1 && dir !== -1) || !(L > 0) || rest.length % 2) return null;
+  return { h0, h1, L, s0, dir, joints: Array.from({ length: rest.length / 2 }, (_, i): [number, number] => [rest[2 * i], rest[2 * i + 1]]) };
 }
 
-/** The deck's height above sea level `d` meters along the piece, on the chain's straight grade. */
-export function deckAt(grade: Grade, d: number): number {
-  const s = (grade.s0 + grade.dir * d) / grade.L;
-  return grade.h0 + (grade.h1 - grade.h0) * Math.min(Math.max(s, 0), 1);
+/** The deck's height above sea level `d` meters along the piece: straight between the chain's ends and the joints on it. */
+export function deckAt({ h0, h1, L, s0, dir, joints }: Grade, d: number): number {
+  const s = s0 + dir * d;
+  let from: [number, number] = [0, h0];
+  for (const to of [...joints, [L, h1] as [number, number]]) {
+    if (s <= to[0]) return to[0] === from[0] ? to[1] : from[1] + (to[1] - from[1]) * Math.max(0, (s - from[0]) / (to[0] - from[0]));
+    from = to;
+  }
+  return h1;
+}
+
+/** Whether the point `d` meters along the piece is an end of the whole bridge: an end of its chain where no other bridge joins. */
+export function isBridgeEnd({ L, s0, dir, joints }: Grade, d: number): boolean {
+  const s = s0 + dir * d;
+  return (s < 0.1 || s > L - 0.1) && !joints.some(([at]) => Math.abs(at - s) < 0.1);
 }
 
 /** How far a bridge piece's deck rises over its straight grade: [meters along the piece, meters up], stamped as `@lift` (TN-55). */
